@@ -7,7 +7,7 @@ import { textList, type AdapterSpec } from '@auto-mas/plugin-sdk/server/adapters
 import { stopProcess, type Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
-import { executableField, optionalText, prepareExecutable, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
+import { assertWindowsProgramIdle, executableField, existingPath, openNativeEditor, optionalText, prepareExecutable, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
 import { profileOption } from '../../shared/game-plugins/profile-options.ts'
 import { runSra, sraLaunch } from './sra.ts'
 
@@ -126,11 +126,62 @@ async function stopDetached(invoke: M7aCommand, waitForRecord: WaitRecord, id: s
   }
 }
 
+async function readM7aStatus(invoke: M7aCommand, signal: AbortSignal) {
+  const { code, data } = await invoke(['--status'], AbortSignal.any([signal, AbortSignal.timeout(15_000)]))
+  if (code !== 0 || !data || typeof data.first_run_completed !== 'boolean') throw new Error('无法读取三月七状态，请使用支持 --status 的 m7a.exe')
+  return data
+}
+
+export function m7aAccounts(status: Input) {
+  const accounts = status.accounts as Input | undefined
+  if (accounts?.effective !== true || !Array.isArray(accounts.list)) return []
+  const choices = new Map<string, { value: string; label: string }>()
+  for (const entry of accounts.list) {
+    if (typeof entry?.uid !== 'string' || !/^\d+$/u.test(entry.uid) || choices.has(entry.uid)) continue
+    const name = typeof entry.name === 'string' ? entry.name.trim() : ''
+    choices.set(entry.uid, { value: entry.uid, label: name ? `${name} · ${entry.uid}` : entry.uid })
+  }
+  return [...choices.values()]
+}
+
+export async function configuredM7aStatus(config: Input) {
+  if (config.engine === 'sra') return null
+  const unsupported = windowsOnly()
+  if (unsupported) throw new Error(unsupported)
+  const { command, installRoot } = await prepareExecutable(config, '三月七公开 CLI', ['m7a.exe'])
+  return readM7aStatus(commandAt(command, installRoot), AbortSignal.timeout(15_000))
+}
+
+export function m7aStatusMetrics(status: Input) {
+  return [
+    { label: '首次启动', value: status.first_run_completed ? '已完成' : '待在三月七中确认' },
+    { label: '游戏设置', value: status.cloud_game_enable ? '云游戏' : status.game_path_exists ? '本地游戏' : '待配置' },
+    { label: '无人值守权限', value: status.elevation === 'admin' || status.elevation === 'task' ? '可用' : '待配置' },
+    { label: '当前运行状态', value: status.active_run ? '运行中' : '空闲' },
+    { label: '可选原生账号', value: m7aAccounts(status).length },
+  ]
+}
+
+export async function openM7aTool(config: Input, mode: 'configure' | 'update', claim: (path: string) => () => void) {
+  if (config.engine === 'sra') throw new Error('当前托管未配置三月七')
+  const unsupported = windowsOnly()
+  if (unsupported) throw new Error(unsupported)
+  const { command, installRoot } = await prepareExecutable(config, '三月七公开 CLI', ['m7a.exe'])
+  const release = claim(installRoot)
+  try {
+    const status = await readM7aStatus(commandAt(command, installRoot), AbortSignal.timeout(15_000))
+    if (status.active_run) throw new Error('请等待当前三月七任务结束')
+    const launcher = await existingPath(join(installRoot, 'March7th Launcher.exe'), '三月七图形界面')
+    await assertWindowsProgramIdle(launcher, AbortSignal.timeout(10_000))
+    const tool = mode === 'update' ? await existingPath(join(installRoot, 'March7th Updater.exe'), '三月七更新器') : launcher
+    await openNativeEditor(tool, installRoot, release)
+  } catch (error) { release(); throw error }
+}
+
 export async function runM7a(invoke: M7aCommand, waitForRecord: WaitRecord, input: { task: string; uid?: string }, signal: AbortSignal, log: (line: string) => void,
   started?: (message?: string) => void) {
   if (!tasks.some(task => task.value === input.task)) throw new Error('请选择三月七支持的任务')
-  const { code, data: status } = await invoke(['--status'], AbortSignal.any([signal, AbortSignal.timeout(15_000)]))
-  if (code !== 0 || !status || typeof status.first_run_completed !== 'boolean') throw new Error('无法读取三月七状态，请使用支持 --status 的 m7a.exe')
+  const status = await readM7aStatus(invoke, signal)
   if (!status.first_run_completed) throw new Error('请先在三月七图形界面完成首次使用确认')
   if (!status.game_path_exists && !status.cloud_game_enable) throw new Error('请先在三月七中配置游戏路径或云游戏平台')
   if (status.active_run) throw new Error('已有三月七任务运行')
@@ -138,9 +189,7 @@ export async function runM7a(invoke: M7aCommand, waitForRecord: WaitRecord, inpu
 
   const args = [input.task, '--after-finish', 'None', '--non-interactive', '--json']
   if (input.uid) {
-    const accounts = status.accounts as Input | undefined
-    if (!/^\d+$/u.test(input.uid) || accounts?.effective !== true || !Array.isArray(accounts.list) ||
-      !accounts.list.some(account => account?.uid === input.uid)) throw new Error('当前三月七未启用此 UID 的原生账号配置')
+    if (!m7aAccounts(status).some(account => account.value === input.uid)) throw new Error('当前三月七未启用此 UID 的原生账号配置')
     args.push('--account', input.uid)
   }
   signal.throwIfAborted()
@@ -245,11 +294,18 @@ export const hsr: AdapterSpec = {
   { key: 'sraCommand', label: 'SRA-cli.exe', kind: 'hostpath', visibleWhen: { key: 'engine', equals: 'combined' } },
   { key: 'sraProfile', label: 'SRA 原生配置', kind: 'select', source: 'hsr.sra-profiles', sourceBy: 'engine', sourceInputs: ['command', 'sraCommand'] },
   { key: 'steps', label: '双引擎任务顺序', kind: 'multiselect', options: modules, visibleWhen: { key: 'engine', equals: 'combined' } }],
-  accountFields: [{ key: 'uid', label: '三月七原生账号 UID（可选）', hint: '使用三月七引擎时生效。留空使用当前登录身份。' },
+  accountFields: [{ ...profileOption('uid', '三月七原生账号（可选）', 'hsr.m7a-accounts', 'scriptId'), hint: '留空使用当前登录身份。' },
     profileOption('sraProfile', 'SRA 原生配置覆盖（可选）', 'hsr.sra-profiles', 'scriptId'),
     { ...profileOption('task', '本账号三月七任务', 'hsr.account.m7a', 'scriptId'), hint: '留空沿用托管任务。' },
     { ...profileOption('sraTask', '本账号 SRA 任务', 'hsr.account.sra', 'scriptId'), hint: '留空运行所选档案的完整流程。' },
     { key: 'steps', label: '本账号双引擎任务顺序', kind: 'multiselect', source: 'hsr.account.combined', sourceBy: 'scriptId', hint: '留空沿用托管顺序。' },
+  ],
+  detailComponents: script => (script.adapterConfig as Input ?? {}).engine === 'sra' ? [] : [
+    { type: 'metrics', title: '三月七状态', query: 'hsr.m7a.status', queryInput: { scriptId: script.id } },
+    { type: 'form', title: '三月七原生设置', fixed: { scriptId: script.id }, action: 'hsr.m7a.configure',
+      fields: [], submitLabel: '打开原生设置' },
+    { type: 'form', title: '三月七更新', fixed: { scriptId: script.id }, action: 'hsr.m7a.update',
+      fields: [], submitLabel: '打开原生更新器' },
   ],
   validateAccount(script, account) { accountExecution(script.adapterConfig as Input ?? {}, account) },
   prepare: async input => {

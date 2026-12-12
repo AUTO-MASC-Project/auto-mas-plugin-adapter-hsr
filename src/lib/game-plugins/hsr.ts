@@ -6,10 +6,12 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { textList, type AdapterSpec } from '@auto-mas/plugin-sdk/server/adapters'
 import { stopProcess, type Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
-import type { Input } from '@auto-mas/plugin-sdk/server/ui'
+import type { Component, Input } from '@auto-mas/plugin-sdk/server/ui'
 import { assertWindowsProgramIdle, executableField, existingPath, openNativeEditor, optionalText, prepareExecutable, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
 import { profileOption } from '../../shared/game-plugins/profile-options.ts'
-import { runSra, sraLaunch } from './sra.ts'
+import { echoOfWarCompletion, eowMention, failureSummary, unescapeBackslashU, weeklyCompletion, type WeeklyModule } from './hsr-log.ts'
+import { progressKinds, type ProgressKind, type ProgressStore } from './hsr-progress.ts'
+import { runSra, sraLaunch, sraModes, type SraMode } from './sra.ts'
 
 const tasks = [
   { value: 'daily', label: '每日实训与奖励' }, { value: 'main', label: '完整运行' },
@@ -22,6 +24,8 @@ const sraModules = [
   { value: 'sra:start', label: 'SRA · 启动游戏与原生切号' },
   { value: 'sra:power', label: 'SRA · 清体力' },
   { value: 'sra:reward', label: 'SRA · 领取奖励' },
+  { value: 'sra:divergent', label: 'SRA · 差分宇宙' },
+  { value: 'sra:currencywars', label: 'SRA · 货币战争' },
   { value: 'sra:full', label: 'SRA · 完整运行所选档案' },
 ]
 const modules = [...m7aModules, ...sraModules]
@@ -245,10 +249,8 @@ function accountExecution(config: Input, account: Input) {
   }
   if (engine === 'sra') {
     const sraTask = optionalText(account, 'sraTask') || 'full'
-    if (sraTask !== 'full' && sraTask !== 'start' && sraTask !== 'power' && sraTask !== 'reward') {
-      throw new Error('请选择 SRA 支持的任务')
-    }
-    return { engine, sraTask } as const
+    if (!sraModes.includes(sraTask as SraMode)) throw new Error('请选择 SRA 支持的任务')
+    return { engine, sraTask: sraTask as SraMode } as const
   }
   const task = optionalText(account, 'task') || optionalText(config, 'task') || 'daily'
   if (!tasks.some(entry => entry.value === task)) throw new Error('请选择三月七支持的任务')
@@ -267,25 +269,149 @@ async function runMarch(script: Script, task: string, options: RunOptions) {
   await runM7a(commandAt(command, cwd), waitRecord, { task, uid: optionalText(account, 'uid') }, options.signal, options.log, options.started)
 }
 
-async function runCombined(script: Script, config: Input, steps: string[], options: RunOptions) {
+// Weekly progress is kept by the plugin entry point; without it nothing is skipped or recorded.
+let progress: ProgressStore | undefined
+export function useProgressStore(store: ProgressStore | undefined) { progress = store }
+export const progressStore = () => progress
+
+const stepLabel = (step: string) => modules.find(item => item.value === step)?.label ?? step
+const weeklyOf = (module: string): WeeklyModule | undefined => module === 'divergent' || module === 'currencywars' ? module : undefined
+/** Modules that can spend stamina on Echo of War. */
+const eowCapable = (engine: string, module: string) => module === 'power' || (engine === 'm7a' ? module === 'main' : module === 'full')
+const limitDefaults = { dailyMinutes: 20, weeklyMinutes: 60 }
+
+function minutes(config: Input, key: keyof typeof limitDefaults) {
+  const value = config[key]
+  const number = typeof value === 'string' && value.trim() ? Number(value) : value
+  return typeof number === 'number' && Number.isInteger(number) && number >= 0 && number <= 9999 ? number : limitDefaults[key]
+}
+
+/** The original gave daily and weekly phases their own limits. Whole-run modules get both. 0 means no limit. */
+export function stepLimitMinutes(config: Input, engine: string, module: string) {
+  const daily = minutes(config, 'dailyMinutes')
+  const weekly = minutes(config, 'weeklyMinutes')
+  if (weeklyOf(module)) return weekly
+  if (module === 'main' || module === 'full' || module === 'universe') return daily && weekly ? daily + weekly : 0
+  return daily
+}
+
+type StepState = 'completed' | 'skipped' | 'failed' | 'cancelled'
+const stateLabels: Record<StepState, string> = { completed: '已完成', skipped: '本周已完成，跳过', failed: '失败', cancelled: '已取消' }
+
+async function runSteps(script: Script, config: Input, steps: string[], options: RunOptions) {
   const linkedSra = { ...script, adapterConfig: sraConfig(config) }
-  let started = false
-  const moduleOptions: RunOptions = { ...options, started(message) {
-    if (started) return
-    started = true
-    options.started?.(message)
-  } }
-  for (const step of steps) {
-    options.signal.throwIfAborted()
-    options.log(modules.find(item => item.value === step)!.label)
-    const [engine, module] = step.split(':')
-    if (engine === 'sra') await runSra(linkedSra, moduleOptions, module as 'start' | 'power' | 'reward' | 'full')
-    else await runMarch(script, module, moduleOptions)
+  let announced = false
+  const accountId = script.accountId
+  const store = accountId ? progress : undefined
+  const skipDone = config.skipCompleted !== false
+  const rows: { label: string; value: string }[] = []
+  const notes: { label: string; value: string }[] = []
+  let completed = 0, skipped = 0
+  let failed: unknown
+  try {
+    for (const step of steps) {
+      options.signal.throwIfAborted()
+      const [engine, module] = step.split(':') as ['m7a' | 'sra', string]
+      const label = stepLabel(step)
+      const weekly = weeklyOf(module)
+      if (weekly && store && skipDone && await store.done(accountId!, weekly)) {
+        skipped++
+        rows.push({ label, value: stateLabels.skipped })
+        options.task?.({ id: step, label, status: 'skipped', message: '本周已完成' })
+        continue
+      }
+      options.log(label)
+      options.task?.({ id: step, label, status: 'started' })
+      const limit = stepLimitMinutes(config, engine, module)
+      const timeout = limit ? AbortSignal.timeout(limit * 60_000) : undefined
+      const lines: string[] = []
+      const stepOptions: RunOptions = { ...options, signal: timeout ? AbortSignal.any([options.signal, timeout]) : options.signal,
+        log(line) { options.log(line); if (lines.length < 4000) lines.push(unescapeBackslashU(line)) },
+        started(message) { if (announced) return; announced = true; options.started?.(message) } }
+      try {
+        if (engine === 'sra') await runSra(linkedSra, stepOptions, module as SraMode)
+        else await runMarch(script, module, stepOptions)
+      } catch (error) {
+        const cancelled = options.signal.aborted
+        const reason = !cancelled && timeout?.aborted ? `超出本模块限时 ${limit} 分钟` : error instanceof Error ? error.message : String(error)
+        const state: StepState = cancelled ? 'cancelled' : 'failed'
+        rows.push({ label, value: `${stateLabels[state]}${cancelled ? '' : `：${reason.slice(0, 200)}`}` })
+        options.task?.({ id: step, label, status: state, message: reason.slice(0, 500) })
+        if (!cancelled && timeout?.aborted) throw new Error(reason, { cause: error })
+        throw error
+      }
+      completed++
+      rows.push({ label, value: stateLabels.completed })
+      options.task?.({ id: step, label, status: 'completed' })
+      if (!store) continue
+      const text = lines.join('\n')
+      if (weekly) {
+        const marker = weeklyCompletion(text, engine, weekly)
+        if (marker) {
+          await store.mark(accountId!, weekly, true, marker)
+          notes.push({ label: progressKinds.find(item => item.value === weekly)!.label, value: '本周已完成' })
+        }
+      } else if (eowCapable(engine, module) && eowMention.test(text)) {
+        const verdict = echoOfWarCompletion(text, engine)
+        if (verdict.completed) await store.mark(accountId!, 'eow', true, verdict.reason)
+        notes.push({ label: '历战余响', value: verdict.completed ? '本周已完成' : verdict.reason })
+      }
+    }
+  } catch (error) {
+    failed = error
+    throw error
+  } finally {
+    if (!options.signal.aborted || !failed) {
+      const total = steps.length
+      const sections = [{ title: '模块执行', rows: rows.length ? rows : [{ label: '无', value: '未执行任何模块' }] }]
+      if (notes.length) sections.push({ title: '周常进度', rows: notes })
+      const summary = failed ? `${completed}/${total} 个模块完成后失败` : `${completed}/${total} 个模块完成${skipped ? `，${skipped} 个本周已完成而跳过` : ''}`
+      try { options.result?.({ outcome: failed ? 'failed' : 'completed', summary, sections }) } catch { /* an invalid summary must not hide the run's outcome */ }
+    }
   }
+}
+
+function stepsFor(config: Input, execution: ReturnType<typeof accountExecution>) {
+  if (execution.engine === 'sra') return [`sra:${execution.sraTask}`]
+  if (execution.engine === 'combined') return execution.steps
+  return [`m7a:${execution.task}`]
+}
+
+
+function runSettings(input: Input) {
+  const out: Input = { skipCompleted: input.skipCompleted !== false }
+  for (const [key, label] of [['dailyMinutes', '日常模块限时'], ['weeklyMinutes', '周常模块限时']] as const) {
+    const value = input[key]
+    const number = value === undefined || value === '' ? limitDefaults[key] : Number(value)
+    if (!Number.isInteger(number) || number < 0 || number > 9999) throw new Error(`${label}须为 0 到 9999 的整数分钟`)
+    out[key] = number
+  }
+  return out
+}
+
+async function prepareEngine(input: Input) {
+  const engine = optionalText(input, 'engine') || 'm7a'
+  if (engine === 'sra') {
+    const launch = await sraLaunch(input, {})
+    return { command: launch.command, installRoot: launch.cwd, engine, sraProfile: launch.sraProfile }
+  }
+  if (engine !== 'm7a' && engine !== 'combined') throw new Error('请选择支持的星穹铁道执行引擎')
+  const paths = await prepareExecutable(input, '三月七公开 CLI', ['m7a.exe'])
+  if (engine === 'combined') {
+    const steps = hsrCombinedSteps(input.steps)
+    const second = await sraLaunch(sraConfig({ ...input, engine }), {})
+    return { ...paths, engine, steps, sraCommand: second.command, sraInstallRoot: second.cwd, sraProfile: second.sraProfile }
+  }
+  const task = optionalText(input, 'task') || 'daily'
+  if (!tasks.some(item => item.value === task)) throw new Error('请选择三月七支持的任务')
+  return { ...paths, engine, task }
 }
 
 export const hsr: AdapterSpec = {
   id: 'hsr', title: '崩坏：星穹铁道 · 三月七与 SRA', group: '游戏专项', supports: windowsOnly,
+  // Original RunTimesLimit (3 attempts) and a log-idle limit; the module limits above are the original daily/weekly limits.
+  runDefaults: { attempts: 3, idleMinutes: 30 },
+  fromLegacy: hsrFromLegacy,
   description: '运行三月七、SRA 或按指定顺序组合两个引擎的任务。请先完成原生游戏和账号设置。',
   scriptFields: [{ key: 'engine', label: '运行引擎', kind: 'select', default: 'm7a', options: [
     { value: 'm7a', label: '三月七' }, { value: 'sra', label: 'SRA' }, { value: 'combined', label: '三月七与 SRA 按序执行' },
@@ -293,38 +419,26 @@ export const hsr: AdapterSpec = {
     visibleWhen: { key: 'engine', equals: 'm7a' } },
   { key: 'sraCommand', label: 'SRA-cli.exe', kind: 'hostpath', visibleWhen: { key: 'engine', equals: 'combined' } },
   { key: 'sraProfile', label: 'SRA 原生配置', kind: 'select', source: 'hsr.sra-profiles', sourceBy: 'engine', sourceInputs: ['command', 'sraCommand'] },
-  { key: 'steps', label: '双引擎任务顺序', kind: 'multiselect', options: modules, visibleWhen: { key: 'engine', equals: 'combined' } }],
+  { key: 'steps', label: '双引擎任务顺序', kind: 'multiselect', options: modules, visibleWhen: { key: 'engine', equals: 'combined' } },
+  { key: 'skipCompleted', label: '本周已完成的差分宇宙与货币战争不再重复运行', kind: 'boolean', default: true,
+    hint: '依据日志判定完成，每周一 04:00（中国时间）重置。可在下方“周常进度”手动标记。' },
+  { key: 'dailyMinutes', label: '日常模块限时（分钟）', kind: 'number', default: limitDefaults.dailyMinutes, hint: '每个日常模块的最长运行时间，0 为不限。' },
+  { key: 'weeklyMinutes', label: '周常模块限时（分钟）', kind: 'number', default: limitDefaults.weeklyMinutes, hint: '差分宇宙与货币战争各自的最长运行时间，0 为不限。完整运行类任务按两者之和计。' }],
   accountFields: [{ ...profileOption('uid', '三月七原生账号（可选）', 'hsr.m7a-accounts', 'scriptId'), hint: '留空使用当前登录身份。' },
     profileOption('sraProfile', 'SRA 原生配置覆盖（可选）', 'hsr.sra-profiles', 'scriptId'),
     { ...profileOption('task', '本账号三月七任务', 'hsr.account.m7a', 'scriptId'), hint: '留空沿用托管任务。' },
     { ...profileOption('sraTask', '本账号 SRA 任务', 'hsr.account.sra', 'scriptId'), hint: '留空运行所选档案的完整流程。' },
     { key: 'steps', label: '本账号双引擎任务顺序', kind: 'multiselect', source: 'hsr.account.combined', sourceBy: 'scriptId', hint: '留空沿用托管顺序。' },
   ],
-  detailComponents: script => (script.adapterConfig as Input ?? {}).engine === 'sra' ? [] : [
+  detailComponents: script => [...(script.adapterConfig as Input ?? {}).engine === 'sra' ? [] as Component[] : [
     { type: 'metrics', title: '三月七状态', query: 'hsr.m7a.status', queryInput: { scriptId: script.id } },
     { type: 'form', title: '三月七原生设置', fixed: { scriptId: script.id }, action: 'hsr.m7a.configure',
       fields: [], submitLabel: '打开原生设置' },
     { type: 'form', title: '三月七更新', fixed: { scriptId: script.id }, action: 'hsr.m7a.update',
       fields: [], submitLabel: '打开原生更新器' },
-  ],
+  ] as Component[], ...progressComponents(script)],
   validateAccount(script, account) { accountExecution(script.adapterConfig as Input ?? {}, account) },
-  prepare: async input => {
-    const engine = optionalText(input, 'engine') || 'm7a'
-    if (engine === 'sra') {
-      const launch = await sraLaunch(input, {})
-      return { command: launch.command, installRoot: launch.cwd, engine, sraProfile: launch.sraProfile }
-    }
-    if (engine !== 'm7a' && engine !== 'combined') throw new Error('请选择支持的星穹铁道执行引擎')
-    const paths = await prepareExecutable(input, '三月七公开 CLI', ['m7a.exe'])
-    if (engine === 'combined') {
-      const steps = hsrCombinedSteps(input.steps)
-      const second = await sraLaunch(sraConfig({ ...input, engine }), {})
-      return { ...paths, engine, steps, sraCommand: second.command, sraInstallRoot: second.cwd, sraProfile: second.sraProfile }
-    }
-    const task = optionalText(input, 'task') || 'daily'
-    if (!tasks.some(item => item.value === task)) throw new Error('请选择三月七支持的任务')
-    return { ...paths, engine, task }
-  },
+  prepare: async input => ({ ...await prepareEngine(input), ...runSettings(input) }),
   async validateRun(script) {
     const config = script.adapterConfig as Input ?? {}
     const account = script.accountConfig as Input ?? {}
@@ -335,8 +449,89 @@ export const hsr: AdapterSpec = {
   run: async (script, options) => {
     const config = script.adapterConfig as Input ?? {}
     const execution = accountExecution(config, script.accountConfig as Input ?? {})
-    if (execution.engine === 'sra') return runSra(script, options, execution.sraTask)
-    if (execution.engine === 'combined') return runCombined(script, config, execution.steps, options)
-    await runMarch(script, execution.task, options)
+    await runSteps(script, config, stepsFor(config, execution), options)
   },
+}
+
+function record(value: unknown): Input | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Input : undefined
+}
+
+/** Original install folders hold the CLI under a fixed name. Accept a folder or the program itself. */
+function legacyProgram(value: unknown, file: string) {
+  const path = typeof value === 'string' ? value.trim() : ''
+  if (!path) return undefined
+  if (/\.exe$/iu.test(path)) return path.toLowerCase().endsWith(file.toLowerCase()) ? path : undefined
+  return join(path, file)
+}
+
+const legacyModules: [string, string, string, string][] = [
+  ['Daily', 'm7a:routine', 'sra:power', 'Daily'],
+  ['ReceiveRewards', 'm7a:daily', 'sra:reward', 'ReceiveRewards'],
+  ['DivergentUniverse', 'm7a:divergent', 'sra:divergent', 'DivergentUniverse'],
+  ['CurrencyWars', 'm7a:currencywars', 'sra:currencywars', 'CurrencyWars'],
+]
+
+/** Original HSRConfig / HSRUserConfig to this adapter's fields. Cloud, game, update and credential settings are not mapped. */
+export function hsrFromLegacy(legacy: { type: string; config: Input }, scope: 'script' | 'account'): Input {
+  if (scope === 'account') {
+    const profile = text(record(legacy.config.Info)?.SRAProfile)
+    return profile ? { sraProfile: profile } : {}
+  }
+  const config = legacy.config
+  const info = record(config.Info) ?? {}
+  const run = record(config.Run) ?? {}
+  const mapping = record(config.TaskMapping) ?? {}
+  const switches = record(config.TaskSwitch) ?? {}
+  const m7a = legacyProgram(info.M7APath, 'm7a.exe')
+  const sra = legacyProgram(info.SRAPath, 'SRA-cli.exe')
+  const output: Input = {}
+  if (m7a && sra) {
+    const steps = legacyModules.filter(([name]) => switches[name] === true)
+      .map(([name, m7aStep, sraStep]) => mapping[name] === 'M7A' ? m7aStep : sraStep)
+    const unique = [...new Set(steps)]
+    if (unique.some(step => step.startsWith('m7a:')) && unique.some(step => step.startsWith('sra:'))) {
+      Object.assign(output, { engine: 'combined', command: m7a, sraCommand: sra, steps: unique })
+    } else if (unique.every(step => step.startsWith('sra:')) && unique.length) Object.assign(output, { engine: 'sra', command: sra })
+    else Object.assign(output, { engine: 'm7a', command: m7a })
+  } else if (sra) Object.assign(output, { engine: 'sra', command: sra })
+  else if (m7a) Object.assign(output, { engine: 'm7a', command: m7a })
+  const profile = text(info.SRAProfile)
+  if (profile && sra) output.sraProfile = profile
+  for (const [from, to] of [['DailyTimeLimit', 'dailyMinutes'], ['WeeklyTimeLimit', 'weeklyMinutes']] as const) {
+    const value = run[from]
+    if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 9999) output[to] = value
+  }
+  return output
+}
+
+function text(value: unknown) { return typeof value === 'string' ? value.trim() : '' }
+
+/** Weekly progress table and a manual mark form, for every account of this script. */
+function progressComponents(script: Script): Component[] {
+  return [
+    { type: 'table', title: '周常进度', query: 'hsr.progress', queryInput: { scriptId: script.id },
+      columns: [{ key: 'account', label: '账号' }, ...progressKinds.map(({ value, label }) => ({ key: value, label }))] },
+    { type: 'form', title: '手动标记周常进度', fixed: { scriptId: script.id }, action: 'hsr.progress.mark', result: true, submitLabel: '保存标记',
+      fields: [
+        { key: 'accountId', label: '账号', kind: 'select', source: 'hsr.accounts', sourceBy: 'scriptId', required: true },
+        { key: 'kind', label: '项目', kind: 'select', required: true, options: progressKinds.map(({ value, label }) => ({ value, label })) },
+        { key: 'state', label: '状态', kind: 'select', required: true, default: 'done', options: [{ value: 'done', label: '标记为本周已完成' }, { value: 'reset', label: '重置为未完成' }] },
+      ] },
+  ]
+}
+
+export async function progressRows(accounts: { id: string; name: string }[], now = new Date()) {
+  const store = progress
+  return Promise.all(accounts.map(async account => {
+    const status = store ? await store.status(account.id, now) : undefined
+    return { id: account.id, account: account.name, ...Object.fromEntries(progressKinds.map(({ value }) => [value, status?.[value] ? '本周已完成' : '未完成'])) }
+  }))
+}
+
+export async function markProgress(accountId: string, kind: unknown, state: unknown) {
+  if (!progress) throw new Error('周常进度存储不可用')
+  if (!progressKinds.some(item => item.value === kind)) throw new Error('请选择有效的进度项目')
+  if (state !== 'done' && state !== 'reset') throw new Error('请选择有效的状态')
+  await progress.mark(accountId, kind as ProgressKind, state === 'done', state === 'done' ? '手动标记' : undefined)
 }

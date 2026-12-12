@@ -407,6 +407,10 @@ async function prepareEngine(input: Input) {
   return { ...paths, engine, task }
 }
 
+const weeklySection = '周常与限时'
+const nativeSection = '原生账号'
+const taskSection = '任务覆盖'
+
 export const hsr: AdapterSpec = {
   id: 'hsr', title: '崩坏：星穹铁道 · 三月七与 SRA', group: '游戏专项', supports: windowsOnly,
   // Original RunTimesLimit (3 attempts) and a log-idle limit; the module limits above are the original daily/weekly limits.
@@ -420,15 +424,20 @@ export const hsr: AdapterSpec = {
   { key: 'sraCommand', label: 'SRA-cli.exe', kind: 'hostpath', visibleWhen: { key: 'engine', equals: 'combined' } },
   { key: 'sraProfile', label: 'SRA 原生配置', kind: 'select', source: 'hsr.sra-profiles', sourceBy: 'engine', sourceInputs: ['command', 'sraCommand'] },
   { key: 'steps', label: '双引擎任务顺序', kind: 'multiselect', options: modules, visibleWhen: { key: 'engine', equals: 'combined' } },
-  { key: 'skipCompleted', label: '本周已完成的差分宇宙与货币战争不再重复运行', kind: 'boolean', default: true,
-    hint: '依据日志判定完成，每周一 04:00（中国时间）重置。可在下方“周常进度”手动标记。' },
-  { key: 'dailyMinutes', label: '日常模块限时（分钟）', kind: 'number', default: limitDefaults.dailyMinutes, hint: '每个日常模块的最长运行时间，0 为不限。' },
-  { key: 'weeklyMinutes', label: '周常模块限时（分钟）', kind: 'number', default: limitDefaults.weeklyMinutes, hint: '差分宇宙与货币战争各自的最长运行时间，0 为不限。完整运行类任务按两者之和计。' }],
-  accountFields: [{ ...profileOption('uid', '三月七原生账号（可选）', 'hsr.m7a-accounts', 'scriptId'), hint: '留空使用当前登录身份。' },
-    profileOption('sraProfile', 'SRA 原生配置覆盖（可选）', 'hsr.sra-profiles', 'scriptId'),
-    { ...profileOption('task', '本账号三月七任务', 'hsr.account.m7a', 'scriptId'), hint: '留空沿用托管任务。' },
-    { ...profileOption('sraTask', '本账号 SRA 任务', 'hsr.account.sra', 'scriptId'), hint: '留空运行所选档案的完整流程。' },
-    { key: 'steps', label: '本账号双引擎任务顺序', kind: 'multiselect', source: 'hsr.account.combined', sourceBy: 'scriptId', hint: '留空沿用托管顺序。' },
+  { key: 'skipCompleted', label: '本周已完成的差分宇宙与货币战争不再重复运行', kind: 'boolean', default: true, section: weeklySection,
+    hint: '依据日志判定，每周一 04:00（中国时间）重置，可在“周常进度”手动标记。' },
+  { key: 'dailyMinutes', label: '日常模块限时（分钟）', kind: 'number', default: limitDefaults.dailyMinutes, section: weeklySection, hint: '每个日常模块的最长运行时间，0 为不限。' },
+  { key: 'weeklyMinutes', label: '周常模块限时（分钟）', kind: 'number', default: limitDefaults.weeklyMinutes, section: weeklySection, hint: '差分宇宙与货币战争各自的上限，0 为不限；完整运行按两者之和计。' }],
+  scriptSections: [{ title: weeklySection, description: '周常去重和各模块的运行时长上限。', collapsed: true }],
+  accountFields: [{ ...profileOption('uid', '三月七原生账号（可选）', 'hsr.m7a-accounts', 'scriptId'), section: nativeSection, hint: '留空使用当前登录身份。' },
+    { ...profileOption('sraProfile', 'SRA 原生配置覆盖（可选）', 'hsr.sra-profiles', 'scriptId'), section: nativeSection },
+    { ...profileOption('task', '本账号三月七任务', 'hsr.account.m7a', 'scriptId'), section: taskSection, hint: '留空沿用托管任务。' },
+    { ...profileOption('sraTask', '本账号 SRA 任务', 'hsr.account.sra', 'scriptId'), section: taskSection, hint: '留空运行所选档案的完整流程。' },
+    { key: 'steps', label: '本账号双引擎任务顺序', kind: 'multiselect', source: 'hsr.account.combined', sourceBy: 'scriptId', section: taskSection, hint: '留空沿用托管顺序。' },
+  ],
+  accountSections: [
+    { title: nativeSection, description: '本账号使用的三月七账号与 SRA 配置，留空沿用当前设置。' },
+    { title: taskSection, description: '只作用于本账号，留空时继承托管配置。' },
   ],
   detailComponents: script => [...(script.adapterConfig as Input ?? {}).engine === 'sra' ? [] as Component[] : [
     { type: 'metrics', title: '三月七状态', query: 'hsr.m7a.status', queryInput: { scriptId: script.id } },

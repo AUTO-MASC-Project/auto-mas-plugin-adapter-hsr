@@ -15,7 +15,8 @@ type Data = Record<string, Partial<Record<ProgressKind, Entry>>>
 export class ProgressStore {
   private data?: Data
   private writing = Promise.resolve()
-  constructor(private readonly file: string) {}
+  private readonly file: string
+  constructor(file: string) { this.file = file }
 
   static at(dataDir: string) { return new ProgressStore(join(dataDir, 'hsr', 'progress.json')) }
 

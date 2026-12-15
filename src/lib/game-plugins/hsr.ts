@@ -8,7 +8,7 @@ import { stopProcess, type Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { Component, Input } from '@auto-mas/plugin-sdk/server/ui'
 import { assertWindowsProgramIdle, executableField, existingPath, openNativeEditor, optionalText, prepareExecutable, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
-import { profileOption } from '../../shared/game-plugins/profile-options.ts'
+import { profileOption } from '@auto-mas/plugin-sdk/server/profile-options'
 import { echoOfWarCompletion, eowMention, failureSummary, unescapeBackslashU, weeklyCompletion, type WeeklyModule } from './hsr-log.ts'
 import { progressKinds, type ProgressKind, type ProgressStore } from './hsr-progress.ts'
 import { runSra, sraLaunch, sraModes, type SraMode } from './sra.ts'
@@ -422,13 +422,14 @@ export const hsr: AdapterSpec = {
     { value: 'm7a', label: '三月七' }, { value: 'sra', label: 'SRA' }, { value: 'combined', label: '三月七与 SRA 按序执行' },
   ] }, executableField('主程序（双引擎时请选择 m7a.exe）'), { key: 'task', label: '三月七任务', kind: 'select', options: tasks, default: 'daily', required: true,
     visibleWhen: { key: 'engine', equals: 'm7a' } },
-  { key: 'sraCommand', label: 'SRA-cli.exe', kind: 'hostpath', visibleWhen: { key: 'engine', equals: 'combined' } },
-  { key: 'sraProfile', label: 'SRA 原生配置', kind: 'select', source: 'hsr.sra-profiles', sourceBy: 'engine', sourceInputs: ['command', 'sraCommand'] },
-  { key: 'steps', label: '双引擎任务顺序', kind: 'multiselect', options: modules, visibleWhen: { key: 'engine', equals: 'combined' } },
+  { key: 'sraCommand', label: 'SRA-cli.exe', kind: 'hostpath', required: true, visibleWhen: { key: 'engine', equals: 'combined' } },
+  { key: 'sraProfile', label: 'SRA 原生配置', kind: 'select', source: 'hsr.sra-profiles', sourceBy: 'engine', sourceInputs: ['command', 'sraCommand'],
+    visibleWhen: { key: 'engine', in: ['sra', 'combined'] } },
+  { key: 'steps', label: '双引擎任务顺序', kind: 'multiselect', options: modules, required: true, visibleWhen: { key: 'engine', equals: 'combined' } },
   { key: 'skipCompleted', label: '本周已完成的差分宇宙与货币战争不再重复运行', kind: 'boolean', default: true, section: weeklySection,
     hint: '依据日志判定，每周一 04:00（中国时间）重置，可在“周常进度”手动标记。' },
-  { key: 'dailyMinutes', label: '日常模块限时（分钟）', kind: 'number', default: limitDefaults.dailyMinutes, section: weeklySection, hint: '每个日常模块的最长运行时间，0 为不限。' },
-  { key: 'weeklyMinutes', label: '周常模块限时（分钟）', kind: 'number', default: limitDefaults.weeklyMinutes, section: weeklySection, hint: '差分宇宙与货币战争各自的上限，0 为不限；完整运行按两者之和计。' }],
+  { key: 'dailyMinutes', label: '日常模块限时（分钟）', kind: 'number', default: limitDefaults.dailyMinutes, min: 0, max: 9999, step: 1, section: weeklySection, hint: '每个日常模块的最长运行时间，0 为不限。' },
+  { key: 'weeklyMinutes', label: '周常模块限时（分钟）', kind: 'number', default: limitDefaults.weeklyMinutes, min: 0, max: 9999, step: 1, section: weeklySection, hint: '差分宇宙与货币战争各自的上限，0 为不限；完整运行按两者之和计。' }],
   scriptSections: [{ title: weeklySection, description: '周常去重和各模块的运行时长上限。', collapsed: true }],
   accountFields: [{ ...profileOption('uid', '三月七原生账号（可选）', 'hsr.m7a-accounts', 'scriptId'), section: nativeSection, hint: '留空使用当前登录身份。' },
     { ...profileOption('sraProfile', 'SRA 原生配置覆盖（可选）', 'hsr.sra-profiles', 'scriptId'), section: nativeSection },

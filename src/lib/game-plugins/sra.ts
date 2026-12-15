@@ -5,7 +5,7 @@ import { runProcess, type Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import { assertWindowsProgramIdle, configName, existingPath, optionalText, prepareExecutable } from '../../shared/game-plugins/native.ts'
-import { profilesIn } from '../../shared/game-plugins/profile-options.ts'
+import { profilesIn } from '@auto-mas/plugin-sdk/server/profile-options'
 import { failureLine } from './hsr-log.ts'
 
 const sraProgram = (input: Input) => prepareExecutable(input, 'SRA-cli.exe', ['sra-cli.exe'])

@@ -413,6 +413,7 @@ const taskSection = '任务覆盖'
 
 export const hsr: AdapterSpec = {
   id: 'hsr', title: '崩坏：星穹铁道 · 三月七与 SRA', group: '游戏专项', supports: windowsOnly,
+  isolation: { mode: 'copy' },
   // Original RunTimesLimit (3 attempts) and a log-idle limit; the module limits above are the original daily/weekly limits.
   runDefaults: { attempts: 3, idleMinutes: 30 },
   fromLegacy: hsrFromLegacy,

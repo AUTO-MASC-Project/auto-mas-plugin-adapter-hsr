@@ -414,6 +414,12 @@ const taskSection = '任务覆盖'
 export const hsr: AdapterSpec = {
   id: 'hsr', title: '崩坏：星穹铁道 · 三月七与 SRA', group: '游戏专项', supports: windowsOnly,
   isolation: { mode: 'copy' },
+  targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'cloud', launch: 'script' }, { kind: 'other' }], perAccount: false },
+  exceptions: [{
+    kind: 'target.self-launch', summary: '游戏由三月七或 SRA 按自己配置的路径启动，包括云·星铁；所选游戏配置只用于互斥和关闭本地游戏',
+    reason: '三月七和 SRA 按自己的配置启动本地游戏或经浏览器连接云·星铁，没有接收外部游戏路径或窗口的接口',
+    scope: ['pc', 'cloud'],
+  }],
   // Original RunTimesLimit (3 attempts) and a log-idle limit; the module limits above are the original daily/weekly limits.
   runDefaults: { attempts: 3, idleMinutes: 30 },
   fromLegacy: hsrFromLegacy,

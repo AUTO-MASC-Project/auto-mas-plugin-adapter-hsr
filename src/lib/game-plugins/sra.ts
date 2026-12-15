@@ -105,10 +105,10 @@ export function sraObservation(mode: SraMode = 'full') {
       const line = text.replace(/\u001b\[[0-9;]*m/gu, '').trim()
       failed ??= failureLine([line])
       if (mode === 'full' && /\bAll tasks completed\.$/u.test(line)) reportedCompletion = true
-      if (mode !== 'full' && /(?:任务\s+['"].+['"]\s+已完成。|Task\s+['"].+['"]\s+(?:completed|has been completed)\.|Задача\s+['"].+['"]\s+завершен[ао]?\.)$/iu.test(line)) {
+      if (mode !== 'full' && /(?:任务\s+['"].+['"]\s+已完成。|Task\s+['"].+['"]\s+(?:completed|has been completed)\.|Задача\s+«.+»\s+выполнена\.)$/iu.test(line)) {
         reportedCompletion = true
       }
-      if (/没有选中的任务|no (?:selected tasks|tasks (?:were )?selected)|нет выбранных задач/iu.test(line)) skipped = true
+      if (/没有选中的任务|No task is selected in|не выбрано ни одной задачи/iu.test(line)) skipped = true
       if (/\[FAIL\]|(?:^|\s)ERROR(?:\s|:|\])|Traceback \(most recent call last\)/u.test(line)) errorOutput = line.slice(0, 400)
     },
     finish() {

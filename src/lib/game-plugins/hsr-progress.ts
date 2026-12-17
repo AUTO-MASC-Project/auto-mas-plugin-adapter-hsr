@@ -1,6 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { gameWeek, type WeeklyModule } from './hsr-log.ts'
+import type { WeeklyModule } from './hsr-log.ts'
 
 /** Weekly items the original kept on each account (Data.EchoOfWar* / Data.Weekly*). */
 export type ProgressKind = 'eow' | WeeklyModule
@@ -40,21 +40,21 @@ export class ProgressStore {
     return this.writing
   }
 
-  /** Whether the item was completed in the current game week. */
-  async done(accountId: string, kind: ProgressKind, now = new Date()) {
-    return (await this.load())[accountId]?.[kind]?.week === gameWeek(now)
+  /** Whether the item was completed in `week`, the game day's ISO week (GameDay.week). */
+  async done(accountId: string, kind: ProgressKind, week: string) {
+    return (await this.load())[accountId]?.[kind]?.week === week
   }
 
-  async status(accountId: string, now = new Date()) {
+  async status(accountId: string, week: string) {
     const entry = (await this.load())[accountId] ?? {}
-    const week = gameWeek(now)
     return Object.fromEntries(progressKinds.map(({ value }) => [value, entry[value]?.week === week ? entry[value] : undefined])) as Record<ProgressKind, Entry | undefined>
   }
 
-  async mark(accountId: string, kind: ProgressKind, completed: boolean, reason?: string, now = new Date()) {
+  /** `week` is the game week the mark belongs to; `at` only records when it was made. */
+  async mark(accountId: string, kind: ProgressKind, completed: boolean, week: string, reason?: string, at = new Date()) {
     const data = await this.load()
     const entry = data[accountId] ??= {}
-    if (completed) entry[kind] = { week: gameWeek(now), at: now.toISOString(), ...(reason ? { reason: reason.slice(0, 200) } : {}) }
+    if (completed) entry[kind] = { week, at: at.toISOString(), ...(reason ? { reason: reason.slice(0, 200) } : {}) }
     else delete entry[kind]
     if (!Object.keys(entry).length) delete data[accountId]
     await this.save()

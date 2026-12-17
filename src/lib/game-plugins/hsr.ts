@@ -4,6 +4,7 @@ import { isAbsolute, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 import { textList, type AdapterSpec } from '@auto-mas/plugin-sdk/server/adapters'
+import { gameDay, serverClock } from '@auto-mas/plugin-sdk/server/game-clock'
 import { stopProcess, type Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { Component, Input } from '@auto-mas/plugin-sdk/server/ui'
@@ -13,6 +14,10 @@ import type { OptionSourceSpec } from '@auto-mas/plugin-sdk/server/option-source
 import { echoOfWarCompletion, eowMention, failureSummary, unescapeBackslashU, weeklyCompletion, type WeeklyModule } from './hsr-log.ts'
 import { progressKinds, type ProgressKind, type ProgressStore } from './hsr-progress.ts'
 import { runSra, sraLaunch, sraModes, sraProfileSource, type SraMode } from './sra.ts'
+import { applyM7aInstance, m7aIdle, m7aInstanceChoice, m7aInstanceFields, m7aInstanceOptionSources, m7aInstanceSection, m7aInstanceSources, type M7aInstanceChoice } from './m7a-instances.ts'
+
+/** M7A and SRA only serve the CN server: Beijing time, day change at 04:00. */
+export const hsrClock = serverClock('国服', 8, 4)
 
 const tasks = [
   { value: 'daily', label: '每日实训与奖励' }, { value: 'main', label: '完整运行' },
@@ -270,6 +275,17 @@ async function runMarch(script: Script, task: string, options: RunOptions) {
   await runM7a(commandAt(command, cwd), waitRecord, { task, uid: optionalText(account, 'uid') }, options.signal, options.log, options.started)
 }
 
+/** Hands today's instance choice to M7A through its own config.yaml, undone by the host when the run ends. */
+async function useM7aInstance(script: Script, choice: M7aInstanceChoice, options: RunOptions) {
+  if (!options.files) throw new Error('当前 AUTO-MAS 版本过旧，不支持托管三月七配置，请先更新 AUTO-MAS')
+  const config = script.adapterConfig as Input ?? {}
+  const cwd = requiredText(config, 'installRoot', '三月七安装目录')
+  const status = await readM7aStatus(commandAt(requiredText(config, 'command', '三月七公开 CLI'), cwd), options.signal)
+  if (status.active_run) throw new Error('已有三月七任务运行')
+  await applyM7aInstance(options.files, cwd, status.config_file, choice)
+  options.log(`三月七副本：${choice.type}${choice.name ? ` · ${choice.name}` : ''}${choice.count ? `，每批 ${choice.count} 次` : ''}（运行期间暂停三月七的体力计划）`)
+}
+
 // Weekly progress is kept by the plugin entry point; without it nothing is skipped or recorded.
 let progress: ProgressStore | undefined
 export function useProgressStore(store: ProgressStore | undefined) { progress = store }
@@ -304,6 +320,7 @@ async function runSteps(script: Script, config: Input, steps: string[], options:
   let announced = false
   const accountId = script.accountId
   const store = accountId ? progress : undefined
+  const week = (script.day ?? gameDay(hsrClock)).week
   const skipDone = config.skipCompleted !== false
   const rows: { label: string; value: string }[] = []
   const notes: { label: string; value: string }[] = []
@@ -315,7 +332,7 @@ async function runSteps(script: Script, config: Input, steps: string[], options:
       const [engine, module] = step.split(':') as ['m7a' | 'sra', string]
       const label = stepLabel(step)
       const weekly = weeklyOf(module)
-      if (weekly && store && skipDone && await store.done(accountId!, weekly)) {
+      if (weekly && store && skipDone && await store.done(accountId!, weekly, week)) {
         skipped++
         rows.push({ label, value: stateLabels.skipped })
         options.task?.({ id: step, label, status: 'skipped', message: '本周已完成' })
@@ -349,12 +366,12 @@ async function runSteps(script: Script, config: Input, steps: string[], options:
       if (weekly) {
         const marker = weeklyCompletion(text, engine, weekly)
         if (marker) {
-          await store.mark(accountId!, weekly, true, marker)
+          await store.mark(accountId!, weekly, true, week, marker)
           notes.push({ label: progressKinds.find(item => item.value === weekly)!.label, value: '本周已完成' })
         }
       } else if (eowCapable(engine, module) && eowMention.test(text)) {
         const verdict = echoOfWarCompletion(text, engine)
-        if (verdict.completed) await store.mark(accountId!, 'eow', true, verdict.reason)
+        if (verdict.completed) await store.mark(accountId!, 'eow', true, week, verdict.reason)
         notes.push({ label: '历战余响', value: verdict.completed ? '本周已完成' : verdict.reason })
       }
     }
@@ -414,12 +431,16 @@ const taskSection = '任务覆盖'
 
 export const hsr: AdapterSpec = {
   id: 'hsr', title: '崩坏：星穹铁道 · 三月七与 SRA', group: '游戏专项', supports: windowsOnly,
-  isolation: { mode: 'copy' },
+  isolation: { mode: 'managed', idle: m7aIdle },
+  gameClock: hsrClock,
   targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'cloud', launch: 'script' }, { kind: 'other' }], perAccount: false },
   exceptions: [{
     kind: 'target.self-launch', summary: '游戏由三月七或 SRA 按自己配置的路径启动，包括云·星铁；所选游戏配置只用于互斥和关闭本地游戏',
     reason: '三月七和 SRA 按自己的配置启动本地游戏或经浏览器连接云·星铁，没有接收外部游戏路径或窗口的接口',
     scope: ['pc', 'cloud'],
+  }, {
+    kind: 'option.local-format', summary: '三月七副本名称列表读取三月七安装目录中的 instance_names.json，三月七更新后格式变化时可能暂时读不出来',
+    reason: '三月七没有公开的副本列表接口，只能读取它自带的副本数据文件', scope: m7aInstanceSources,
   }],
   // Original RunTimesLimit (3 attempts) and a log-idle limit; the module limits above are the original daily/weekly limits.
   runDefaults: { attempts: 3, idleMinutes: 30 },
@@ -434,15 +455,16 @@ export const hsr: AdapterSpec = {
     visibleWhen: { key: 'engine', in: ['sra', 'combined'] } },
   { key: 'steps', label: '双引擎任务顺序', kind: 'multiselect', options: modules, required: true, visibleWhen: { key: 'engine', equals: 'combined' } },
   { key: 'skipCompleted', label: '本周已完成的差分宇宙与货币战争不再重复运行', kind: 'boolean', default: true, section: weeklySection,
-    hint: '依据日志判定，每周一 04:00（中国时间）重置，可在“周常进度”手动标记。' },
+    hint: `依据日志判定，按游戏日（${hsrClock.label} 换日）每周一重置，可在“周常进度”手动标记。` },
   { key: 'dailyMinutes', label: '日常模块限时（分钟）', kind: 'number', default: limitDefaults.dailyMinutes, min: 0, max: 9999, step: 1, section: weeklySection, hint: '每个日常模块的最长运行时间，0 为不限。' },
   { key: 'weeklyMinutes', label: '周常模块限时（分钟）', kind: 'number', default: limitDefaults.weeklyMinutes, min: 0, max: 9999, step: 1, section: weeklySection, hint: '差分宇宙与货币战争各自的上限，0 为不限；完整运行按两者之和计。' }],
   scriptSections: [{ title: weeklySection, description: '周常去重和各模块的运行时长上限。', collapsed: true }],
   accountFields: [{ ...profileOption('uid', '三月七原生账号（可选）', 'hsr.m7a-accounts', 'scriptId'), section: nativeSection, hint: '留空使用当前登录身份。' },
-    { ...profileOption('sraProfile', 'SRA 原生配置覆盖（可选）', 'hsr.sra-profiles', 'scriptId'), section: nativeSection },
-    { ...profileOption('task', '本账号三月七任务', 'hsr.account.m7a', 'scriptId'), section: taskSection, hint: '留空沿用托管任务。' },
-    { ...profileOption('sraTask', '本账号 SRA 任务', 'hsr.account.sra', 'scriptId'), section: taskSection, hint: '留空运行所选档案的完整流程。' },
-    { key: 'steps', label: '本账号双引擎任务顺序', kind: 'multiselect', source: 'hsr.account.combined', sourceBy: 'scriptId', section: taskSection, hint: '留空沿用托管顺序。' },
+    { ...profileOption('sraProfile', 'SRA 原生配置覆盖（可选）', 'hsr.sra-profiles', 'scriptId'), section: nativeSection, plannable: true },
+    { ...profileOption('task', '本账号三月七任务', 'hsr.account.m7a', 'scriptId'), section: taskSection, plannable: true, hint: '留空沿用托管任务。' },
+    { ...profileOption('sraTask', '本账号 SRA 任务', 'hsr.account.sra', 'scriptId'), section: taskSection, plannable: true, hint: '留空运行所选档案的完整流程。' },
+    { key: 'steps', label: '本账号双引擎任务顺序', kind: 'multiselect', source: 'hsr.account.combined', sourceBy: 'scriptId', section: taskSection, plannable: true, hint: '留空沿用托管顺序。' },
+    ...m7aInstanceFields,
   ],
   optionSources: {
     'hsr.sra-profiles': sraProfileSource,
@@ -457,10 +479,12 @@ export const hsr: AdapterSpec = {
     ...Object.fromEntries((['m7a', 'sra', 'combined'] as const).map(engine => [`hsr.account.${engine}`, {
       cache: false, resolve: ({ config }) => hsrAccountChoices(config, engine),
     } satisfies OptionSourceSpec])),
+    ...m7aInstanceOptionSources,
   },
   accountSections: [
     { title: nativeSection, description: '本账号使用的三月七账号与 SRA 配置，留空沿用当前设置。' },
     { title: taskSection, description: '只作用于本账号，留空时继承托管配置。' },
+    { title: m7aInstanceSection, description: '三月七清体力时默认刷的副本，只对运行三月七的引擎生效，可在计划表中按天更换。', collapsed: true },
   ],
   detailComponents: script => [...(script.adapterConfig as Input ?? {}).engine === 'sra' ? [] as Component[] : [
     { type: 'metrics', title: '三月七状态', query: 'hsr.m7a.status', queryInput: { scriptId: script.id } },
@@ -469,19 +493,28 @@ export const hsr: AdapterSpec = {
     { type: 'form', title: '三月七更新', fixed: { scriptId: script.id }, action: 'hsr.m7a.update',
       fields: [], submitLabel: '打开原生更新器' },
   ] as Component[], ...progressComponents(script)],
-  validateAccount(script, account) { accountExecution(script.adapterConfig as Input ?? {}, account) },
+  validateAccount(script, account) {
+    accountExecution(script.adapterConfig as Input ?? {}, account)
+    m7aInstanceChoice(account)
+  },
   prepare: async input => ({ ...await prepareEngine(input), ...runSettings(input) }),
   async validateRun(script) {
     const config = script.adapterConfig as Input ?? {}
     const account = script.accountConfig as Input ?? {}
     const execution = accountExecution(config, account)
+    // Plan values are only range-checked by the host; the per type limit is checked here, before the run starts.
+    m7aInstanceChoice(account)
     if (execution.engine === 'sra') await sraLaunch(config, account, execution.sraTask)
     if (execution.engine === 'combined') await sraLaunch(sraConfig(config), account)
   },
   run: async (script, options) => {
     const config = script.adapterConfig as Input ?? {}
-    const execution = accountExecution(config, script.accountConfig as Input ?? {})
-    await runSteps(script, config, stepsFor(config, execution), options)
+    const account = script.accountConfig as Input ?? {}
+    const execution = accountExecution(config, account)
+    const steps = stepsFor(config, execution)
+    const choice = m7aInstanceChoice(account)
+    if (choice && steps.some(step => step.startsWith('m7a:'))) await useM7aInstance(script, choice, options)
+    await runSteps(script, config, steps, options)
   },
 }
 
@@ -553,10 +586,11 @@ function progressComponents(script: Script): Component[] {
   ]
 }
 
-export async function progressRows(accounts: { id: string; name: string }[], now = new Date()) {
+export async function progressRows(accounts: { id: string; name: string }[], now?: Date) {
   const store = progress
+  const { week } = gameDay(hsrClock, now)
   return Promise.all(accounts.map(async account => {
-    const status = store ? await store.status(account.id, now) : undefined
+    const status = store ? await store.status(account.id, week) : undefined
     return { id: account.id, account: account.name, ...Object.fromEntries(progressKinds.map(({ value }) => [value, status?.[value] ? '本周已完成' : '未完成'])) }
   }))
 }
@@ -565,5 +599,5 @@ export async function markProgress(accountId: string, kind: unknown, state: unkn
   if (!progress) throw new Error('周常进度存储不可用')
   if (!progressKinds.some(item => item.value === kind)) throw new Error('请选择有效的进度项目')
   if (state !== 'done' && state !== 'reset') throw new Error('请选择有效的状态')
-  await progress.mark(accountId, kind as ProgressKind, state === 'done', state === 'done' ? '手动标记' : undefined)
+  await progress.mark(accountId, kind as ProgressKind, state === 'done', gameDay(hsrClock).week, state === 'done' ? '手动标记' : undefined)
 }

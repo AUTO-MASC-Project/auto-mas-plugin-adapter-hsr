@@ -148,17 +148,3 @@ export function weeklyCompletion(text: string, engine: Engine, module: WeeklyMod
   const marker = weeklyMarkers[module][engine].find(item => typeof item === 'string' ? text.includes(item) : item.test(text))
   return marker === undefined ? undefined : typeof marker === 'string' ? marker : marker.source
 }
-
-/**
- * Game week used for weekly progress: ISO week in UTC+4, so a week starts on Monday 04:00 China time,
- * the same boundary as the original `_period_markers`.
- */
-export function gameWeek(now = new Date()) {
-  const day = new Date(now.getTime() + 4 * 3600_000)
-  const date = new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate()))
-  const weekday = date.getUTCDay() || 7
-  date.setUTCDate(date.getUTCDate() + 4 - weekday)
-  const year = date.getUTCFullYear()
-  const week = Math.ceil(((date.getTime() - Date.UTC(year, 0, 1)) / 86_400_000 + 1) / 7)
-  return `${year}-W${String(week).padStart(2, '0')}`
-}

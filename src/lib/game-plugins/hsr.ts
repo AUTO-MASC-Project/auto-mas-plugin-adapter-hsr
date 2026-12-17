@@ -9,9 +9,10 @@ import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { Component, Input } from '@auto-mas/plugin-sdk/server/ui'
 import { assertWindowsProgramIdle, executableField, existingPath, openNativeEditor, optionalText, prepareExecutable, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
 import { profileOption } from '@auto-mas/plugin-sdk/server/profile-options'
+import type { OptionSourceSpec } from '@auto-mas/plugin-sdk/server/option-sources'
 import { echoOfWarCompletion, eowMention, failureSummary, unescapeBackslashU, weeklyCompletion, type WeeklyModule } from './hsr-log.ts'
 import { progressKinds, type ProgressKind, type ProgressStore } from './hsr-progress.ts'
-import { runSra, sraLaunch, sraModes, type SraMode } from './sra.ts'
+import { runSra, sraLaunch, sraModes, sraProfileSource, type SraMode } from './sra.ts'
 
 const tasks = [
   { value: 'daily', label: '每日实训与奖励' }, { value: 'main', label: '完整运行' },
@@ -31,7 +32,7 @@ const sraModules = [
 const modules = [...m7aModules, ...sraModules]
 const sraTasks = sraModules.map(({ value, label }) => ({ value: value.slice(4), label: label.slice(6) }))
 
-export function hsrAccountChoices(config: Input, engine: 'm7a' | 'sra' | 'combined') {
+export function hsrAccountChoices(config: Readonly<Input>, engine: 'm7a' | 'sra' | 'combined') {
   if ((config.engine || 'm7a') !== engine) return null
   if (engine === 'm7a') return tasks
   return engine === 'sra' ? sraTasks : modules
@@ -148,7 +149,7 @@ export function m7aAccounts(status: Input) {
   return [...choices.values()]
 }
 
-export async function configuredM7aStatus(config: Input) {
+export async function configuredM7aStatus(config: Readonly<Input>) {
   if (config.engine === 'sra') return null
   const unsupported = windowsOnly()
   if (unsupported) throw new Error(unsupported)
@@ -443,6 +444,20 @@ export const hsr: AdapterSpec = {
     { ...profileOption('sraTask', '本账号 SRA 任务', 'hsr.account.sra', 'scriptId'), section: taskSection, hint: '留空运行所选档案的完整流程。' },
     { key: 'steps', label: '本账号双引擎任务顺序', kind: 'multiselect', source: 'hsr.account.combined', sourceBy: 'scriptId', section: taskSection, hint: '留空沿用托管顺序。' },
   ],
+  optionSources: {
+    'hsr.sra-profiles': sraProfileSource,
+    'hsr.m7a-accounts': {
+      // Reading the accounts starts m7a.exe, so the list is kept for a few minutes per M7A program.
+      cache: { key: ({ config }) => config.engine === 'sra' ? 'engine:sra' : String(config.command ?? ''), ttl: 5 * 60_000 },
+      async resolve({ config }) {
+        const status = await configuredM7aStatus(config)
+        return status && m7aAccounts(status)
+      },
+    },
+    ...Object.fromEntries((['m7a', 'sra', 'combined'] as const).map(engine => [`hsr.account.${engine}`, {
+      cache: false, resolve: ({ config }) => hsrAccountChoices(config, engine),
+    } satisfies OptionSourceSpec])),
+  },
   accountSections: [
     { title: nativeSection, description: '本账号使用的三月七账号与 SRA 配置，留空沿用当前设置。' },
     { title: taskSection, description: '只作用于本账号，留空时继承托管配置。' },

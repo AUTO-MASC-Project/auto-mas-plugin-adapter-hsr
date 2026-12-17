@@ -2,10 +2,9 @@ import { adapterFeature } from '@auto-mas/plugin-sdk/server/adapters'
 import type { FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
 import { realpathSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { configuredM7aStatus, hsr, hsrAccountChoices, m7aAccounts, m7aStatusMetrics, markProgress, openM7aTool, progressRows, useProgressStore } from './lib/game-plugins/hsr.ts'
+import { configuredM7aStatus, hsr, m7aStatusMetrics, markProgress, openM7aTool, progressRows, useProgressStore } from './lib/game-plugins/hsr.ts'
 import { ProgressStore } from './lib/game-plugins/hsr-progress.ts'
-import { scopedProfileOptions } from '@auto-mas/plugin-sdk/server/profile-options'
-import { sraConfigRoot, sraProfiles } from './lib/game-plugins/sra.ts'
+import { sraConfigRoot } from './lib/game-plugins/sra.ts'
 import type { Input, UiRegistry } from '@auto-mas/plugin-sdk/server/ui'
 import type { ScriptManager } from '@auto-mas/plugin-sdk/server/script-manager'
 import type { Runner } from '@auto-mas/plugin-sdk/server/execution'
@@ -22,10 +21,6 @@ export default function createFeature({ dataDir }: FeatureRuntime) {
       useProgressStore(ProgressStore.at(dataDir))
       return () => useProgressStore(undefined)
     })
-    scopedProfileOptions(ctx, hsr.id, 'hsr.sra-profiles', sraProfiles)
-    for (const engine of ['m7a', 'sra', 'combined'] as const) {
-      scopedProfileOptions(ctx, hsr.id, `hsr.account.${engine}`, input => hsrAccountChoices(input, engine))
-    }
     ctx.inject(['mas.ui', 'mas.scripts', 'mas.runner'], scope => {
       const scripts = scope.get('mas.scripts') as ScriptManager
       const runner = scope.get('mas.runner') as Runner
@@ -55,12 +50,10 @@ export default function createFeature({ dataDir }: FeatureRuntime) {
           return status ? m7aStatusMetrics(status) : []
         },
         'hsr.progress': input => progressRows(owned(input)),
-        'hsr.accounts': input => owned(input).map(account => ({ value: account.id, label: account.name })),
-        'hsr.m7a-accounts': async input => {
-          const status = await configuredM7aStatus(config(input))
-          return status && m7aAccounts(status)
-        },
       }, actions)
+      // MASC's own accounts of the script, read live from the script manager.
+      ui.optionSource(scope, 'hsr.accounts', { adapter: hsr.id, cache: false,
+        resolve: ({ script }) => script ? scripts.listAccounts(script.id).map(account => ({ value: account.id, label: account.name })) : null })
     })
     ctx.on('mas/script-resource-keys', (script, keys) => {
       if (script.adapter !== hsr.id) return

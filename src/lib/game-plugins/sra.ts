@@ -5,7 +5,7 @@ import { runProcess, type Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import { assertWindowsProgramIdle, configName, existingPath, optionalText, prepareExecutable } from '../../shared/game-plugins/native.ts'
-import { profilesIn } from '@auto-mas/plugin-sdk/server/profile-options'
+import { profileSource } from '@auto-mas/plugin-sdk/server/profile-options'
 import { failureLine } from './hsr-log.ts'
 
 const sraProgram = (input: Input) => prepareExecutable(input, 'SRA-cli.exe', ['sra-cli.exe'])
@@ -19,13 +19,12 @@ let workRoot = tmpdir()
 /** Where temporary SRA profiles for single cosmic-strife modules are written. */
 export function useSraWorkRoot(directory: string) { workRoot = directory }
 
-export async function sraProfiles(input: Input) {
-  if (input.engine !== 'sra' && input.engine !== 'combined') return null
-  const command = input.engine === 'combined' ? input.sraCommand : input.command
-  if (!command) return []
-  await sraProgram({ command })
-  return profilesIn(sraConfigRoot())
-}
+/** `hsr.sra-profiles`: SRA profiles in its config folder, for scripts that run SRA (alone or combined with M7A). */
+export const sraProfileSource = profileSource(async ({ config }) => {
+  if (config.engine !== 'sra' && config.engine !== 'combined') return null
+  await sraProgram({ command: config.engine === 'combined' ? config.sraCommand : config.command })
+  return sraConfigRoot()
+})
 
 /**
  * The original's automatic choice for an empty profile: `Default.json` when present,

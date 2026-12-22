@@ -33,8 +33,8 @@ export const m7aInstanceFields: Field[] = [
   { key: 'm7aInstanceName', label: '三月七副本名称', kind: 'select', source: 'hsr.m7a-instances', sourceBy: 'scriptId', sourceInputs: ['m7aInstanceType'],
     visibleWhen: { key: 'm7aInstanceType', in: typeValues }, section: m7aInstanceSection, plannable: true, hint: '留空沿用三月七中该类型的副本。' },
   { key: 'm7aChallengeCount', label: '三月七连续挑战次数', kind: 'number', min: 1, max: 24, step: 1,
-    visibleWhen: { key: 'm7aInstanceType', in: typeValues }, section: m7aInstanceSection, plannable: true,
-    hint: '每批最多挑战的次数，留空沿用三月七中的设置；花萼最多 24，凝滞虚影最多 8，侵蚀隧洞与饰品提取最多 6。' },
+    section: m7aInstanceSection, plannable: true,
+    hint: '每批最多挑战的次数，留空沿用三月七中的设置；副本类型留空时改的是三月七当前类型的次数。花萼最多 24，凝滞虚影最多 8，侵蚀隧洞与饰品提取最多 6。' },
 ]
 
 const runsM7a = (config: Readonly<Input>) => config.engine !== 'sra'
@@ -75,40 +75,62 @@ export const m7aInstanceOptionSources: Record<string, OptionSourceSpec> = {
   },
 }
 
-export type M7aInstanceChoice = { type: string; name?: string; count?: number }
+/** Without `type` the count applies to the type M7A's own config.yaml has; the name always needs a type. */
+export type M7aInstanceChoice = { type?: string; name?: string; count?: number }
+
+function checkCount(type: string, count: number) {
+  const entry = m7aInstanceTypes.find(item => item.value === type)
+  if (!entry) throw new NonRetryableError(`三月七副本类型「${type}」无效`)
+  if (!(Number.isInteger(count) && count >= 1 && count <= entry.limit)) throw new NonRetryableError(`「${type}」的连续挑战次数须为 1 到 ${entry.limit} 的整数`)
+}
 
 /** The account's (plan-merged) instance choice, or undefined when M7A's own setting stays. A bad choice fails without retries. */
 export function m7aInstanceChoice(account: Readonly<Input>): M7aInstanceChoice | undefined {
-  const type = optionalText(account as Input, 'm7aInstanceType')
-  if (!type) return undefined
-  const entry = m7aInstanceTypes.find(item => item.value === type)
-  if (!entry) throw new NonRetryableError(`三月七副本类型「${type}」无效`)
-  const name = optionalText(account as Input, 'm7aInstanceName') || undefined
+  const type = optionalText(account as Input, 'm7aInstanceType') || undefined
+  const name = type ? optionalText(account as Input, 'm7aInstanceName') || undefined : undefined
   const raw = account.m7aChallengeCount
   const count = raw === undefined || raw === null || raw === '' ? undefined : Number(raw)
-  if (count !== undefined && !(Number.isInteger(count) && count >= 1 && count <= entry.limit)) {
-    throw new NonRetryableError(`「${type}」的连续挑战次数须为 1 到 ${entry.limit} 的整数`)
+  if (type && !typeValues.includes(type)) throw new NonRetryableError(`三月七副本类型「${type}」无效`)
+  if (count !== undefined) {
+    if (type) checkCount(type, count)
+    else if (!(Number.isInteger(count) && count >= 1 && count <= 24)) throw new NonRetryableError('三月七连续挑战次数须为 1 到 24 的整数')
   }
-  return { type, ...name ? { name } : {}, ...count !== undefined ? { count } : {} }
+  if (!type && count === undefined) return undefined
+  return { ...type ? { type } : {}, ...name ? { name } : {}, ...count !== undefined ? { count } : {} }
+}
+
+/** M7A's own top-level `instance_type` in config.yaml, the template a count-only override applies to. */
+async function templateType(configFile: string) {
+  let text: string
+  try { text = (await readFile(configFile, 'utf8')).replace(/^\uFEFF/u, '') }
+  catch (error) { throw new Error('无法读取三月七的配置文件，不能确定当前副本类型', { cause: error }) }
+  const match = /^instance_type:[ \t]*(['"]?)(.*?)\1[ \t]*(?:#.*)?$/mu.exec(text)
+  const type = match?.[2].trim()
+  if (!type || !typeValues.includes(type)) throw new NonRetryableError('三月七配置中的副本类型无法识别，请在「三月七副本类型」中选择后再设置连续挑战次数')
+  return type
 }
 
 /**
- * Writes the choice into M7A's config.yaml for this run. `configFile` is the path M7A itself resolves
- * (utils/paths.py config_path, reported by `m7a.exe --status` as config_file), so a custom data folder is respected.
- * `power_plan` is emptied as well: M7A would otherwise spend stamina on its own plan instead of the instance MASC chose.
+ * Writes the choice into M7A's config.yaml for this run and returns the type it applies to. `configFile` is the path M7A
+ * itself resolves (utils/paths.py config_path, reported by `m7a.exe --status` as config_file), so a custom data folder is
+ * respected. When a type is chosen `power_plan` is emptied as well: M7A would otherwise spend stamina on its own plan
+ * instead of the instance MASC chose. A count alone keeps M7A's type and plan.
  */
 export async function applyM7aInstance(files: ManagedFiles, installRoot: string, configFile: unknown, choice: M7aInstanceChoice) {
   if (typeof configFile !== 'string' || !isAbsolute(configFile) || basename(configFile).toLowerCase() !== 'config.yaml') {
     throw new Error('三月七状态缺少有效的配置文件路径')
   }
+  const type = choice.type ?? await templateType(configFile)
+  if (choice.count !== undefined) checkCount(type, choice.count)
   if (choice.name) {
-    const group = namesOf(await readInstanceNames(installRoot), choice.type)
-    if (!group || !Object.hasOwn(group, choice.name)) throw new NonRetryableError(`三月七没有「${choice.type}」副本「${choice.name}」，请重新选择`)
+    const group = namesOf(await readInstanceNames(installRoot), type)
+    if (!group || !Object.hasOwn(group, choice.name)) throw new NonRetryableError(`三月七没有「${type}」副本「${choice.name}」，请重新选择`)
   }
-  const leaves: [string[], unknown][] = [[['power_plan'], []], [['instance_type'], choice.type]]
-  if (choice.name) leaves.push([['instance_names', choice.type], choice.name])
-  if (choice.count !== undefined) leaves.push([['instance_names_challenge_count', choice.type], choice.count])
+  const leaves: [string[], unknown][] = choice.type ? [[['power_plan'], []], [['instance_type'], choice.type]] : []
+  if (choice.name) leaves.push([['instance_names', type], choice.name])
+  if (choice.count !== undefined) leaves.push([['instance_names_challenge_count', type], choice.count])
   await files.patch(configFile, leaves, { format: 'yaml' })
+  return type
 }
 
 /** Idle check before the host undoes edits a crashed run left in config.yaml: no m7a.exe may be running. */

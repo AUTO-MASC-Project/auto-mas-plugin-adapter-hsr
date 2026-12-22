@@ -282,8 +282,8 @@ async function useM7aInstance(script: Script, choice: M7aInstanceChoice, options
   const cwd = requiredText(config, 'installRoot', '三月七安装目录')
   const status = await readM7aStatus(commandAt(requiredText(config, 'command', '三月七公开 CLI'), cwd), options.signal)
   if (status.active_run) throw new Error('已有三月七任务运行')
-  await applyM7aInstance(options.files, cwd, status.config_file, choice)
-  options.log(`三月七副本：${choice.type}${choice.name ? ` · ${choice.name}` : ''}${choice.count ? `，每批 ${choice.count} 次` : ''}（运行期间暂停三月七的体力计划）`)
+  const type = await applyM7aInstance(options.files, cwd, status.config_file, choice)
+  options.log(`三月七副本：${type}${choice.name ? ` · ${choice.name}` : ''}${choice.count ? `，每批 ${choice.count} 次` : ''}${choice.type ? '（运行期间暂停三月七的体力计划）' : '（沿用三月七的副本类型与体力计划）'}`)
 }
 
 // Weekly progress is kept by the plugin entry point; without it nothing is skipped or recorded.

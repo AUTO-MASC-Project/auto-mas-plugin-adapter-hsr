@@ -93,6 +93,33 @@ function commandAt(command: string, cwd: string): M7aCommand {
   }
 }
 
+/** Runs tasks inside the desktop session. Status queries touch no window and stay outside. */
+function sessionCommandAt(command: string, cwd: string, launchProcess: NonNullable<RunOptions['launchProcess']>): M7aCommand {
+  const local = commandAt(command, cwd)
+  return async (args, signal, log, started) => {
+    if (args[0] === '--status') return local(args, signal, log, started)
+    // A detached worker is started by M7A's own scheduled task, which always lands on the main desktop.
+    if (args.includes('--detach')) throw new Error('在桌面分身中运行三月七需要以管理员身份启动 AUTO-MAS')
+    let data: Input | undefined
+    try {
+      await launchProcess({ command, args, cwd }, {
+        signal, started,
+        log: line => {
+          const candidate = jsonRecord(line)
+          if (candidate) data = candidate
+          else log?.(line)
+        },
+      })
+      return { code: 0, data }
+    } catch (error) {
+      signal.throwIfAborted()
+      const code = /进程退出 \((\d+)\)/u.exec(error instanceof Error ? error.message : '')?.[1]
+      if (code === undefined) throw error
+      return { code: Number(code), data }
+    }
+  }
+}
+
 function resultId(result?: Input) {
   return typeof result?.run_id === 'string' && runIdPattern.test(result.run_id) ? result.run_id : undefined
 }
@@ -272,7 +299,8 @@ async function runMarch(script: Script, task: string, options: RunOptions) {
   const account = script.accountConfig as Input ?? {}
   const command = requiredText(config, 'command', '三月七公开 CLI')
   const cwd = requiredText(config, 'installRoot', '三月七安装目录')
-  await runM7a(commandAt(command, cwd), waitRecord, { task, uid: optionalText(account, 'uid') }, options.signal, options.log, options.started)
+  const invoke = options.launchProcess ? sessionCommandAt(command, cwd, options.launchProcess) : commandAt(command, cwd)
+  await runM7a(invoke, waitRecord, { task, uid: optionalText(account, 'uid') }, options.signal, options.log, options.started)
 }
 
 /** Hands today's instance choice to M7A through its own config.yaml, undone by the host when the run ends. */
@@ -433,7 +461,7 @@ export const hsr: AdapterSpec = {
   id: 'hsr', title: '崩坏：星穹铁道 · 三月七与 SRA', group: '游戏专项', supports: windowsOnly,
   isolation: { mode: 'managed', idle: m7aIdle },
   gameClock: hsrClock,
-  targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'cloud', launch: 'script' }, { kind: 'other' }], perAccount: false },
+  targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'cloud', launch: 'script' }, { kind: 'other' }], desktopSession: true, perAccount: false },
   exceptions: [{
     kind: 'target.self-launch', summary: '游戏由三月七或 SRA 按自己配置的路径启动，包括云·星铁；所选游戏配置只用于互斥和关闭本地游戏',
     reason: '三月七和 SRA 按自己的配置启动本地游戏或经浏览器连接云·星铁，没有接收外部游戏路径或窗口的接口',

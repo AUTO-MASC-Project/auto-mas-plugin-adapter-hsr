@@ -5,7 +5,7 @@ import type { ManagedFiles } from '@auto-mas/plugin-sdk/server/adapters'
 import type { OptionContext, OptionSourceSpec } from '@auto-mas/plugin-sdk/server/option-sources'
 import { NonRetryableError } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { Field, Input } from '@auto-mas/plugin-sdk/server/ui'
-import { optionalText } from '../../shared/game-plugins/native.ts'
+import { optionalText } from '@auto-mas/plugin-sdk/server/native-program'
 import { m7aProgram } from './hsr-program.ts'
 
 /**

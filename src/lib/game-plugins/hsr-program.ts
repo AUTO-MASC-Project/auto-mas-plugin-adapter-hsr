@@ -2,7 +2,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { releaseUpdater, type InstallationProvider, type InstallationSnapshot } from '@auto-mas/plugin-sdk/server/environment'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
-import { assertWindowsProgramIdle, existingPath, optionalText } from '../../shared/game-plugins/native.ts'
+import { assertWindowsProgramIdle, existingPath, optionalText } from '@auto-mas/plugin-sdk/server/native-program'
 
 /** 三月七与 SRA 的脚本程序类型。 */
 export const m7aKind = 'm7a'

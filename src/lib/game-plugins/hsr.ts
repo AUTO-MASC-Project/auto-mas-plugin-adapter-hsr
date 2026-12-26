@@ -8,11 +8,12 @@ import { gameDay, serverClock } from '@auto-mas/plugin-sdk/server/game-clock'
 import { stopProcess, type Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { Component, Input } from '@auto-mas/plugin-sdk/server/ui'
-import { assertWindowsProgramIdle, executableField, existingPath, openNativeEditor, optionalText, prepareExecutable, requiredText, windowsOnly } from '../../shared/game-plugins/native.ts'
+import { assertWindowsProgramIdle, existingPath, openNativeEditor, optionalText, windowsOnly } from '../../shared/game-plugins/native.ts'
 import { profileOption } from '@auto-mas/plugin-sdk/server/profile-options'
 import type { OptionSourceSpec } from '@auto-mas/plugin-sdk/server/option-sources'
 import { echoOfWarCompletion, eowMention, failureSummary, unescapeBackslashU, weeklyCompletion, type WeeklyModule } from './hsr-log.ts'
 import { progressKinds, type ProgressKind, type ProgressStore } from './hsr-progress.ts'
+import { m7aKind, m7aLauncher, m7aProgram, sraKind, type HsrInstallation } from './hsr-program.ts'
 import { runSra, sraLaunch, sraModes, sraProfileSource, type SraMode } from './sra.ts'
 import { applyM7aInstance, m7aIdle, m7aInstanceChoice, m7aInstanceFields, m7aInstanceOptionSources, m7aInstanceSection, m7aInstanceSources, type M7aInstanceChoice } from './m7a-instances.ts'
 
@@ -189,11 +190,11 @@ export function m7aAccounts(status: Input) {
   return [...choices.values()]
 }
 
-export async function configuredM7aStatus(config: Readonly<Input>) {
+export async function configuredM7aStatus(config: Readonly<Input>, installation: HsrInstallation) {
   if (config.engine === 'sra') return null
   const unsupported = windowsOnly()
   if (unsupported) throw new Error(unsupported)
-  const { command, installRoot } = await prepareExecutable(config, '三月七公开 CLI', ['m7a.exe'])
+  const { command, installRoot } = await m7aProgram(installation)
   return readM7aStatus(commandAt(command, installRoot), AbortSignal.timeout(15_000))
 }
 
@@ -207,19 +208,18 @@ export function m7aStatusMetrics(status: Input) {
   ]
 }
 
-export async function openM7aTool(config: Input, mode: 'configure' | 'update', claim: (path: string) => () => void) {
+export async function openM7aSettings(config: Input, installation: HsrInstallation, claim: (path: string) => () => void) {
   if (config.engine === 'sra') throw new Error('当前托管未配置三月七')
   const unsupported = windowsOnly()
   if (unsupported) throw new Error(unsupported)
-  const { command, installRoot } = await prepareExecutable(config, '三月七公开 CLI', ['m7a.exe'])
+  const { command, installRoot } = await m7aProgram(installation)
   const release = claim(installRoot)
   try {
     const status = await readM7aStatus(commandAt(command, installRoot), AbortSignal.timeout(15_000))
     if (status.active_run) throw new Error('请等待当前三月七任务结束')
-    const launcher = await existingPath(join(installRoot, 'March7th Launcher.exe'), '三月七图形界面')
+    const launcher = await existingPath(join(installRoot, m7aLauncher), '三月七图形界面')
     await assertWindowsProgramIdle(launcher, AbortSignal.timeout(10_000))
-    const tool = mode === 'update' ? await existingPath(join(installRoot, 'March7th Updater.exe'), '三月七更新器') : launcher
-    await openNativeEditor(tool, installRoot, release)
+    await openNativeEditor(launcher, installRoot, release)
   } catch (error) { release(); throw error }
 }
 
@@ -298,15 +298,9 @@ function accountExecution(config: Input, account: Input) {
   return { engine: 'm7a', task } as const
 }
 
-function sraConfig(config: Input): Input {
-  return config.engine === 'combined' ? { ...config, command: config.sraCommand } : config
-}
-
 async function runMarch(script: Script, task: string, options: RunOptions) {
-  const config = script.adapterConfig as Input ?? {}
   const account = script.accountConfig as Input ?? {}
-  const command = requiredText(config, 'command', '三月七公开 CLI')
-  const cwd = requiredText(config, 'installRoot', '三月七安装目录')
+  const { command, installRoot: cwd } = await m7aProgram(script.installation)
   const invoke = options.launchProcess ? sessionCommandAt(command, cwd, options.launchProcess) : commandAt(command, cwd)
   await runM7a(invoke, waitRecord, { task, uid: optionalText(account, 'uid') }, options.signal, options.log, options.started)
 }
@@ -314,9 +308,8 @@ async function runMarch(script: Script, task: string, options: RunOptions) {
 /** Hands today's instance choice to M7A through its own config.yaml, undone by the host when the run ends. */
 async function useM7aInstance(script: Script, choice: M7aInstanceChoice, options: RunOptions) {
   if (!options.files) throw new Error('当前 AUTO-MAS 版本过旧，不支持托管三月七配置，请先更新 AUTO-MAS')
-  const config = script.adapterConfig as Input ?? {}
-  const cwd = requiredText(config, 'installRoot', '三月七安装目录')
-  const status = await readM7aStatus(commandAt(requiredText(config, 'command', '三月七公开 CLI'), cwd), options.signal)
+  const { command, installRoot: cwd } = await m7aProgram(script.installation)
+  const status = await readM7aStatus(commandAt(command, cwd), options.signal)
   if (status.active_run) throw new Error('已有三月七任务运行')
   const type = await applyM7aInstance(options.files, cwd, status.config_file, choice)
   options.log(`三月七副本：${type}${choice.name ? ` · ${choice.name}` : ''}${choice.count ? `，每批 ${choice.count} 次` : ''}${choice.type ? '（运行期间暂停三月七的体力计划）' : '（沿用三月七的副本类型与体力计划）'}`)
@@ -352,7 +345,6 @@ type StepState = 'completed' | 'skipped' | 'failed' | 'cancelled'
 const stateLabels: Record<StepState, string> = { completed: '已完成', skipped: '本周已完成，跳过', failed: '失败', cancelled: '已取消' }
 
 async function runSteps(script: Script, config: Input, steps: string[], options: RunOptions) {
-  const linkedSra = { ...script, adapterConfig: sraConfig(config) }
   let announced = false
   const accountId = script.accountId
   const store = accountId ? progress : undefined
@@ -383,7 +375,7 @@ async function runSteps(script: Script, config: Input, steps: string[], options:
         log(line) { options.log(line); if (lines.length < 4000) lines.push(unescapeBackslashU(line)) },
         started(message) { if (announced) return; announced = true; options.started?.(message) } }
       try {
-        if (engine === 'sra') await runSra(linkedSra, stepOptions, module as SraMode)
+        if (engine === 'sra') await runSra(script, stepOptions, module as SraMode)
         else await runMarch(script, module, stepOptions)
       } catch (error) {
         const cancelled = options.signal.aborted
@@ -443,22 +435,22 @@ function runSettings(input: Input) {
   return out
 }
 
-async function prepareEngine(input: Input) {
+async function prepareEngine(input: Input, installation: HsrInstallation) {
   const engine = optionalText(input, 'engine') || 'm7a'
   if (engine === 'sra') {
-    const launch = await sraLaunch(input, {})
-    return { command: launch.command, installRoot: launch.cwd, engine, sraProfile: launch.sraProfile }
+    const launch = await sraLaunch({ ...input, engine }, {}, installation)
+    return { engine, sraProfile: launch.sraProfile }
   }
   if (engine !== 'm7a' && engine !== 'combined') throw new Error('请选择支持的星穹铁道执行引擎')
-  const paths = await prepareExecutable(input, '三月七公开 CLI', ['m7a.exe'])
+  await m7aProgram(installation)
   if (engine === 'combined') {
     const steps = hsrCombinedSteps(input.steps)
-    const second = await sraLaunch(sraConfig({ ...input, engine }), {})
-    return { ...paths, engine, steps, sraCommand: second.command, sraInstallRoot: second.cwd, sraProfile: second.sraProfile }
+    const second = await sraLaunch({ ...input, engine }, {}, installation)
+    return { engine, steps, sraInstallationId: optionalText(input, 'sraInstallationId'), sraProfile: second.sraProfile }
   }
   const task = optionalText(input, 'task') || 'daily'
   if (!tasks.some(item => item.value === task)) throw new Error('请选择三月七支持的任务')
-  return { ...paths, engine, task }
+  return { engine, task }
 }
 
 const weeklySection = '周常与限时'
@@ -467,6 +459,7 @@ const taskSection = '任务覆盖'
 
 export const hsr: AdapterSpec = {
   id: 'hsr', title: '崩坏：星穹铁道 · 三月七与 SRA', group: '游戏专项', supports: windowsOnly,
+  installation: { kinds: [m7aKind, sraKind], required: true },
   isolation: { mode: 'managed', idle: m7aIdle },
   gameClock: ({ account }) => hsrClock(account),
   targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'cloud', launch: 'script' }, { kind: 'other' }], desktopSession: true, perAccount: false },
@@ -482,12 +475,13 @@ export const hsr: AdapterSpec = {
   runDefaults: { attempts: 3, idleMinutes: 30 },
   fromLegacy: hsrFromLegacy,
   description: '运行三月七、SRA 或按指定顺序组合两个引擎的任务。请先完成原生游戏和账号设置。',
-  scriptFields: [{ key: 'engine', label: '运行引擎', kind: 'select', default: 'm7a', options: [
+  scriptFields: [{ key: 'engine', label: '运行引擎', kind: 'select', default: 'm7a', hint: '脚本程序须与引擎对应：三月七和双引擎选三月七，SRA 选 SRA。', options: [
     { value: 'm7a', label: '三月七' }, { value: 'sra', label: 'SRA' }, { value: 'combined', label: '三月七与 SRA 按序执行' },
-  ] }, executableField('主程序（双引擎时请选择 m7a.exe）'), { key: 'task', label: '三月七任务', level: 3, kind: 'select', options: tasks, default: 'daily', required: true,
+  ] }, { key: 'task', label: '三月七任务', level: 3, kind: 'select', options: tasks, default: 'daily', required: true,
     visibleWhen: { key: 'engine', equals: 'm7a' } },
-  { key: 'sraCommand', label: 'SRA-cli.exe', kind: 'hostpath', required: true, visibleWhen: { key: 'engine', equals: 'combined' } },
-  { key: 'sraProfile', label: 'SRA 原生配置', kind: 'select', source: 'hsr.sra-profiles', sourceBy: 'engine', sourceInputs: ['command', 'sraCommand'],
+  { key: 'sraInstallationId', label: '双引擎使用的 SRA', kind: 'select', source: 'hsr.sra-installations', required: true, visibleWhen: { key: 'engine', equals: 'combined' },
+    hint: '在「脚本程序」页登记的 SRA。运行前自动更新只作用于上方选择的脚本程序。' },
+  { key: 'sraProfile', label: 'SRA 原生配置', kind: 'select', source: 'hsr.sra-profiles', sourceBy: 'engine', sourceInputs: ['installationId', 'sraInstallationId'],
     visibleWhen: { key: 'engine', in: ['sra', 'combined'] } },
   { key: 'steps', label: '双引擎任务顺序', level: 3, kind: 'multiselect', options: modules, required: true, visibleWhen: { key: 'engine', equals: 'combined' } },
   { key: 'skipCompleted', label: '本周已完成的差分宇宙与货币战争不再重复运行', kind: 'boolean', default: true, section: weeklySection,
@@ -508,9 +502,9 @@ export const hsr: AdapterSpec = {
     'hsr.sra-profiles': sraProfileSource,
     'hsr.m7a-accounts': {
       // Reading the accounts starts m7a.exe, so the list is kept for a few minutes per M7A program.
-      cache: { key: ({ config }) => config.engine === 'sra' ? 'engine:sra' : String(config.command ?? ''), ttl: 5 * 60_000 },
-      async resolve({ config }) {
-        const status = await configuredM7aStatus(config)
+      cache: { key: ({ config, installation }) => config.engine === 'sra' ? 'engine:sra' : installation?.path ?? '', ttl: 5 * 60_000 },
+      async resolve({ config, installation }) {
+        const status = await configuredM7aStatus(config, installation)
         return status && m7aAccounts(status)
       },
     },
@@ -528,22 +522,21 @@ export const hsr: AdapterSpec = {
     { type: 'metrics', title: '三月七状态', query: 'hsr.m7a.status', queryInput: { scriptId: script.id } },
     { type: 'form', title: '三月七原生设置', fixed: { scriptId: script.id }, action: 'hsr.m7a.configure',
       fields: [], submitLabel: '打开原生设置' },
-    { type: 'form', title: '三月七更新', fixed: { scriptId: script.id }, action: 'hsr.m7a.update',
-      fields: [], submitLabel: '打开原生更新器' },
   ] as Component[], ...progressComponents(script)],
   validateAccount(script, account) {
     accountExecution(script.adapterConfig as Input ?? {}, account)
     m7aInstanceChoice(account)
   },
-  prepare: async input => ({ ...await prepareEngine(input), ...runSettings(input) }),
+  prepare: async (input, _previous, context) => ({ ...await prepareEngine(input, context?.installation), ...runSettings(input) }),
   async validateRun(script) {
     const config = script.adapterConfig as Input ?? {}
     const account = script.accountConfig as Input ?? {}
     const execution = accountExecution(config, account)
     // Plan values are only range-checked by the host; the per type limit is checked here, before the run starts.
     m7aInstanceChoice(account)
-    if (execution.engine === 'sra') await sraLaunch(config, account, execution.sraTask)
-    if (execution.engine === 'combined') await sraLaunch(sraConfig(config), account)
+    if (execution.engine !== 'sra') await m7aProgram(script.installation)
+    if (execution.engine === 'sra') await sraLaunch(config, account, script.installation, execution.sraTask)
+    if (execution.engine === 'combined') await sraLaunch(config, account, script.installation)
   },
   run: async (script, options) => {
     const config = script.adapterConfig as Input ?? {}
@@ -560,14 +553,6 @@ function record(value: unknown): Input | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Input : undefined
 }
 
-/** Original install folders hold the CLI under a fixed name. Accept a folder or the program itself. */
-function legacyProgram(value: unknown, file: string) {
-  const path = typeof value === 'string' ? value.trim() : ''
-  if (!path) return undefined
-  if (/\.exe$/iu.test(path)) return path.toLowerCase().endsWith(file.toLowerCase()) ? path : undefined
-  return join(path, file)
-}
-
 const legacyModules: [string, string, string, string][] = [
   ['Daily', 'm7a:routine', 'sra:power', 'Daily'],
   ['ReceiveRewards', 'm7a:daily', 'sra:reward', 'ReceiveRewards'],
@@ -575,7 +560,8 @@ const legacyModules: [string, string, string, string][] = [
   ['CurrencyWars', 'm7a:currencywars', 'sra:currencywars', 'CurrencyWars'],
 ]
 
-/** Original HSRConfig / HSRUserConfig to this adapter's fields. Cloud, game, update and credential settings are not mapped. */
+/** Original HSRConfig / HSRUserConfig to this adapter's fields. Cloud, game, update and credential settings are not
+ * mapped, and the programs are registered on the script program page; which ones were set decides the engine. */
 export function hsrFromLegacy(legacy: { type: string; config: Input }, scope: 'script' | 'account'): Input {
   if (scope === 'account') {
     const profile = text(record(legacy.config.Info)?.SRAProfile)
@@ -586,19 +572,19 @@ export function hsrFromLegacy(legacy: { type: string; config: Input }, scope: 's
   const run = record(config.Run) ?? {}
   const mapping = record(config.TaskMapping) ?? {}
   const switches = record(config.TaskSwitch) ?? {}
-  const m7a = legacyProgram(info.M7APath, 'm7a.exe')
-  const sra = legacyProgram(info.SRAPath, 'SRA-cli.exe')
+  const m7a = text(info.M7APath)
+  const sra = text(info.SRAPath)
   const output: Input = {}
   if (m7a && sra) {
     const steps = legacyModules.filter(([name]) => switches[name] === true)
       .map(([name, m7aStep, sraStep]) => mapping[name] === 'M7A' ? m7aStep : sraStep)
     const unique = [...new Set(steps)]
     if (unique.some(step => step.startsWith('m7a:')) && unique.some(step => step.startsWith('sra:'))) {
-      Object.assign(output, { engine: 'combined', command: m7a, sraCommand: sra, steps: unique })
-    } else if (unique.every(step => step.startsWith('sra:')) && unique.length) Object.assign(output, { engine: 'sra', command: sra })
-    else Object.assign(output, { engine: 'm7a', command: m7a })
-  } else if (sra) Object.assign(output, { engine: 'sra', command: sra })
-  else if (m7a) Object.assign(output, { engine: 'm7a', command: m7a })
+      Object.assign(output, { engine: 'combined', steps: unique })
+    } else if (unique.every(step => step.startsWith('sra:')) && unique.length) Object.assign(output, { engine: 'sra' })
+    else Object.assign(output, { engine: 'm7a' })
+  } else if (sra) Object.assign(output, { engine: 'sra' })
+  else if (m7a) Object.assign(output, { engine: 'm7a' })
   const profile = text(info.SRAProfile)
   if (profile && sra) output.sraProfile = profile
   for (const [from, to] of [['DailyTimeLimit', 'dailyMinutes'], ['WeeklyTimeLimit', 'weeklyMinutes']] as const) {

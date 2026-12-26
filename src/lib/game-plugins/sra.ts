@@ -4,11 +4,10 @@ import { isAbsolute, join } from 'node:path'
 import { runProcess, type Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
-import { assertWindowsProgramIdle, configName, existingPath, optionalText, prepareExecutable } from '../../shared/game-plugins/native.ts'
+import { assertWindowsProgramIdle, configName, existingPath, optionalText } from '../../shared/game-plugins/native.ts'
 import { profileSource } from '@auto-mas/plugin-sdk/server/profile-options'
 import { failureLine } from './hsr-log.ts'
-
-const sraProgram = (input: Input) => prepareExecutable(input, 'SRA-cli.exe', ['sra-cli.exe'])
+import { sraProgram, type HsrInstallation } from './hsr-program.ts'
 
 export function sraConfigRoot() {
   const appData = process.env.APPDATA
@@ -20,9 +19,9 @@ let workRoot = tmpdir()
 export function useSraWorkRoot(directory: string) { workRoot = directory }
 
 /** `hsr.sra-profiles`: SRA profiles in its config folder, for scripts that run SRA (alone or combined with M7A). */
-export const sraProfileSource = profileSource(async ({ config }) => {
+export const sraProfileSource = profileSource(async ({ config, installation }) => {
   if (config.engine !== 'sra' && config.engine !== 'combined') return null
-  await sraProgram({ command: config.engine === 'combined' ? config.sraCommand : config.command })
+  await sraProgram(config, installation)
   return sraConfigRoot()
 })
 
@@ -64,8 +63,8 @@ async function readProfile(pathname: string) {
   } catch (error) { throw new Error('SRA 原生配置无法读取，请在 SRA 中核对档案', { cause: error }) }
 }
 
-export async function sraLaunch(config: Input, account: Input, mode: SraMode = 'full') {
-  const { command, installRoot: cwd } = await sraProgram(config)
+export async function sraLaunch(config: Input, account: Input, installation: HsrInstallation, mode: SraMode = 'full') {
+  const { command, installRoot: cwd } = await sraProgram(config, installation)
   const chosen = optionalText(account, 'sraProfile') || optionalText(config, 'sraProfile')
   const sraProfile = configName(chosen || await autoSraProfile(), 'SRA 原生配置')
   const pathname = await existingPath(join(sraConfigRoot(), `${sraProfile}.json`), 'SRA 原生配置文件')
@@ -120,7 +119,7 @@ export function sraObservation(mode: SraMode = 'full') {
 }
 
 export async function runSra(script: Script, options: RunOptions, mode: SraMode = 'full') {
-  const launch = await sraLaunch(script.adapterConfig as Input ?? {}, script.accountConfig as Input ?? {}, mode)
+  const launch = await sraLaunch(script.adapterConfig as Input ?? {}, script.accountConfig as Input ?? {}, script.installation, mode)
   await assertWindowsProgramIdle(launch.command, options.signal)
   const observation = sraObservation(mode)
   const prepared = await launch.materialize()

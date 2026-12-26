@@ -2,10 +2,11 @@ import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { basename, isAbsolute, join } from 'node:path'
 import type { ManagedFiles } from '@auto-mas/plugin-sdk/server/adapters'
-import type { OptionSourceSpec } from '@auto-mas/plugin-sdk/server/option-sources'
+import type { OptionContext, OptionSourceSpec } from '@auto-mas/plugin-sdk/server/option-sources'
 import { NonRetryableError } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { Field, Input } from '@auto-mas/plugin-sdk/server/ui'
-import { optionalText, prepareExecutable } from '../../shared/game-plugins/native.ts'
+import { optionalText } from '../../shared/game-plugins/native.ts'
+import { m7aProgram } from './hsr-program.ts'
 
 /**
  * M7A's default instance (config.yaml `instance_type`, `instance_names`, `instance_names_challenge_count`), chosen per
@@ -39,7 +40,7 @@ export const m7aInstanceFields: Field[] = [
 
 const runsM7a = (config: Readonly<Input>) => config.engine !== 'sra'
 const namesFile = (installRoot: string) => join(installRoot, 'assets', 'config', 'instance_names.json')
-const m7aRoot = async (config: Readonly<Input>) => (await prepareExecutable(config as Input, '三月七公开 CLI', ['m7a.exe'])).installRoot
+const m7aRoot = async ({ installation }: OptionContext) => (await m7aProgram(installation)).installRoot
 
 /** M7A's instance_names.json: instance type → name → short description. */
 async function readInstanceNames(installRoot: string) {
@@ -60,13 +61,14 @@ export const m7aInstanceOptionSources: Record<string, OptionSourceSpec> = {
   'hsr.m7a-instances': {
     localFormat: true,
     cache: {
-      key: async ({ config }) => runsM7a(config) ? `${await m7aRoot(config)}\0${String(config.m7aInstanceType ?? '')}` : 'engine:sra',
-      watch: async ({ config }) => runsM7a(config) ? [namesFile(await m7aRoot(config))] : [],
+      key: async context => runsM7a(context.config) ? `${await m7aRoot(context)}\0${String(context.config.m7aInstanceType ?? '')}` : 'engine:sra',
+      watch: async context => runsM7a(context.config) ? [namesFile(await m7aRoot(context))] : [],
     },
-    async resolve({ config }) {
+    async resolve(context) {
+      const { config } = context
       const type = typeof config.m7aInstanceType === 'string' ? config.m7aInstanceType : ''
       if (!runsM7a(config) || !typeValues.includes(type)) return null
-      const group = namesOf(await readInstanceNames(await m7aRoot(config)), type)
+      const group = namesOf(await readInstanceNames(await m7aRoot(context)), type)
       if (!group) throw new Error(`三月七的副本列表中没有「${type}」`)
       return Object.entries(group).map(([name, description]) => ({
         value: name, label: name, group: type, ...typeof description === 'string' && description ? { description } : {},

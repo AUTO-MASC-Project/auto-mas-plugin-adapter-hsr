@@ -16,8 +16,16 @@ import { progressKinds, type ProgressKind, type ProgressStore } from './hsr-prog
 import { runSra, sraLaunch, sraModes, sraProfileSource, type SraMode } from './sra.ts'
 import { applyM7aInstance, m7aIdle, m7aInstanceChoice, m7aInstanceFields, m7aInstanceOptionSources, m7aInstanceSection, m7aInstanceSources, type M7aInstanceChoice } from './m7a-instances.ts'
 
-/** M7A and SRA only serve the CN server: Beijing time, day change at 04:00. */
-export const hsrClock = serverClock('国服', 8, 4)
+/** Game servers and their server time; every server changes the game day at 04:00. */
+const hsrServers = [
+  { value: 'cn', label: '国服 / B服', clock: serverClock('国服', 8, 4) },
+  { value: 'asia', label: '亚服', clock: serverClock('亚服', 8, 4) },
+  { value: 'twhkmo', label: '港澳台服', clock: serverClock('港澳台服', 8, 4) },
+  { value: 'us', label: '美服', clock: serverClock('美服', -5, 4) },
+  { value: 'eu', label: '欧服', clock: serverClock('欧服', 1, 4) },
+]
+/** The account's server decides its game day; an account without one follows the CN server. */
+export const hsrClock = (account: Readonly<Input> = {}) => (hsrServers.find(server => server.value === account.server) ?? hsrServers[0]).clock
 
 const tasks = [
   { value: 'daily', label: '每日实训与奖励' }, { value: 'main', label: '完整运行' },
@@ -348,7 +356,7 @@ async function runSteps(script: Script, config: Input, steps: string[], options:
   let announced = false
   const accountId = script.accountId
   const store = accountId ? progress : undefined
-  const week = (script.day ?? gameDay(hsrClock)).week
+  const week = (script.day ?? gameDay(hsrClock(script.accountConfig as Input | undefined))).week
   const skipDone = config.skipCompleted !== false
   const rows: { label: string; value: string }[] = []
   const notes: { label: string; value: string }[] = []
@@ -460,7 +468,7 @@ const taskSection = '任务覆盖'
 export const hsr: AdapterSpec = {
   id: 'hsr', title: '崩坏：星穹铁道 · 三月七与 SRA', group: '游戏专项', supports: windowsOnly,
   isolation: { mode: 'managed', idle: m7aIdle },
-  gameClock: hsrClock,
+  gameClock: ({ account }) => hsrClock(account),
   targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'cloud', launch: 'script' }, { kind: 'other' }], desktopSession: true, perAccount: false },
   exceptions: [{
     kind: 'target.self-launch', summary: '游戏由三月七或 SRA 按自己配置的路径启动，包括云·星铁；所选游戏配置只用于互斥和关闭本地游戏',
@@ -483,11 +491,13 @@ export const hsr: AdapterSpec = {
     visibleWhen: { key: 'engine', in: ['sra', 'combined'] } },
   { key: 'steps', label: '双引擎任务顺序', level: 3, kind: 'multiselect', options: modules, required: true, visibleWhen: { key: 'engine', equals: 'combined' } },
   { key: 'skipCompleted', label: '本周已完成的差分宇宙与货币战争不再重复运行', kind: 'boolean', default: true, section: weeklySection,
-    hint: `依据日志判定，按游戏日（${hsrClock.label} 换日）每周一重置，可在“周常进度”手动标记。` },
+    hint: `依据日志判定，按账号所在服务器的游戏日每周一重置，可在“周常进度”手动标记。` },
   { key: 'dailyMinutes', label: '日常模块限时（分钟）', kind: 'number', default: limitDefaults.dailyMinutes, min: 0, max: 9999, step: 1, section: weeklySection, hint: '每个日常模块的最长运行时间，0 为不限。' },
   { key: 'weeklyMinutes', label: '周常模块限时（分钟）', kind: 'number', default: limitDefaults.weeklyMinutes, min: 0, max: 9999, step: 1, section: weeklySection, hint: '差分宇宙与货币战争各自的上限，0 为不限；完整运行按两者之和计。' }],
   scriptSections: [{ title: weeklySection, level: 3, description: '周常去重和各模块的运行时长上限。', collapsed: true }],
-  accountFields: [{ ...profileOption('uid', '三月七原生账号（可选）', 'hsr.m7a-accounts', 'scriptId'), section: nativeSection, hint: '留空使用当前登录身份。' },
+  accountFields: [{ key: 'server', label: '游戏服务器', kind: 'select', default: 'cn', options: hsrServers.map(({ value, label }) => ({ value, label })),
+    hint: '决定换日时间（均为当地 04:00），不修改三月七或 SRA 的设置。' },
+    { ...profileOption('uid', '三月七原生账号（可选）', 'hsr.m7a-accounts', 'scriptId'), section: nativeSection, hint: '留空使用当前登录身份。' },
     { ...profileOption('sraProfile', 'SRA 原生配置覆盖（可选）', 'hsr.sra-profiles', 'scriptId'), section: nativeSection, plannable: true },
     { ...profileOption('task', '本账号三月七任务', 'hsr.account.m7a', 'scriptId'), section: taskSection, plannable: true, hint: '留空沿用托管任务。' },
     { ...profileOption('sraTask', '本账号 SRA 任务', 'hsr.account.sra', 'scriptId'), section: taskSection, plannable: true, hint: '留空运行所选档案的完整流程。' },
@@ -614,18 +624,20 @@ function progressComponents(script: Script): Component[] {
   ]
 }
 
-export async function progressRows(accounts: { id: string; name: string }[], now?: Date) {
+type ProgressAccount = { id: string; name: string; accountConfig?: unknown }
+
+export async function progressRows(accounts: ProgressAccount[], now?: Date) {
   const store = progress
-  const { week } = gameDay(hsrClock, now)
   return Promise.all(accounts.map(async account => {
+    const { week } = gameDay(hsrClock(account.accountConfig as Input | undefined), now)
     const status = store ? await store.status(account.id, week) : undefined
     return { id: account.id, account: account.name, ...Object.fromEntries(progressKinds.map(({ value }) => [value, status?.[value] ? '本周已完成' : '未完成'])) }
   }))
 }
 
-export async function markProgress(accountId: string, kind: unknown, state: unknown) {
+export async function markProgress(account: ProgressAccount, kind: unknown, state: unknown) {
   if (!progress) throw new Error('周常进度存储不可用')
   if (!progressKinds.some(item => item.value === kind)) throw new Error('请选择有效的进度项目')
   if (state !== 'done' && state !== 'reset') throw new Error('请选择有效的状态')
-  await progress.mark(accountId, kind as ProgressKind, state === 'done', gameDay(hsrClock).week, state === 'done' ? '手动标记' : undefined)
+  await progress.mark(account.id, kind as ProgressKind, state === 'done', gameDay(hsrClock(account.accountConfig as Input | undefined)).week, state === 'done' ? '手动标记' : undefined)
 }

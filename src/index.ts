@@ -41,7 +41,7 @@ export default function createFeature({ dataDir }: FeatureRuntime) {
       actions['hsr.progress.mark'] = async input => {
         const account = owned(input).find(item => item.id === input.accountId)
         if (!account) throw new Error('账号不属于此托管')
-        await markProgress(account.id, input.kind, input.state)
+        await markProgress(account, input.kind, input.state)
         return { message: input.state === 'done' ? '已标记为本周已完成' : '已重置为未完成' }
       }
       ui.scope(scope, undefined, {

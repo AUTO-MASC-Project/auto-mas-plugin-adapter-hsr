@@ -8,14 +8,14 @@ import { gameDay, serverClock } from '@auto-mas/plugin-sdk/server/game-clock'
 import { stopProcess, type Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { Component, Input } from '@auto-mas/plugin-sdk/server/ui'
-import { assertWindowsProgramIdle, existingPath, openNativeEditor, optionalText, windowsOnly } from '@auto-mas/plugin-sdk/server/native-program'
+import { assertWindowsProgramIdle, closeRunningPrograms, existingPath, openNativeEditor, optionalText, windowsOnly } from '@auto-mas/plugin-sdk/server/native-program'
 import { profileOption } from '@auto-mas/plugin-sdk/server/profile-options'
 import type { OptionSourceSpec } from '@auto-mas/plugin-sdk/server/option-sources'
 import { echoOfWarCompletion, eowMention, failureSummary, unescapeBackslashU, weeklyCompletion, type WeeklyModule } from './hsr-log.ts'
 import { progressKinds, type ProgressKind, type ProgressStore } from './hsr-progress.ts'
-import { m7aKind, m7aLauncher, m7aProgram, sraKind, type HsrInstallation } from './hsr-program.ts'
-import { runSra, sraLaunch, sraModes, sraProfileSource, type SraMode } from './sra.ts'
-import { applyM7aInstance, m7aIdle, m7aInstanceChoice, m7aInstanceFields, m7aInstanceOptionSources, m7aInstanceSection, m7aInstanceSources, type M7aInstanceChoice } from './m7a-instances.ts'
+import { m7aKind, m7aLauncher, m7aProgram, m7aPrograms, sraKind, sraProgram, sraPrograms, type HsrInstallation } from './hsr-program.ts'
+import { hsrGamePath, runSra, sraLaunch, sraModes, sraProfileSource, type SraMode } from './sra.ts'
+import { applyM7aInstance, m7aConfigFile, m7aIdle, m7aInstanceChoice, m7aInstanceFields, m7aInstanceOptionSources, m7aInstanceSection, m7aInstanceSources, type M7aInstanceChoice } from './m7a-instances.ts'
 
 /** Game servers and their server time; every server changes the game day at 04:00. */
 const hsrServers = [
@@ -305,13 +305,18 @@ async function runMarch(script: Script, task: string, options: RunOptions) {
   await runM7a(invoke, waitRecord, { task, uid: optionalText(account, 'uid') }, options.signal, options.log, options.started)
 }
 
-/** Hands today's instance choice to M7A through its own config.yaml, undone by the host when the run ends. */
-async function useM7aInstance(script: Script, choice: M7aInstanceChoice, options: RunOptions) {
+/** Hands the selected game and today's instance choice to M7A through its own config.yaml, undone by the host when the run ends. */
+async function configureM7a(script: Script, gamePath: string | undefined, choice: M7aInstanceChoice | undefined, options: RunOptions) {
+  if (!gamePath && !choice) return
   if (!options.files) throw new Error('当前 AUTO-MAS 版本过旧，不支持托管三月七配置，请先更新 AUTO-MAS')
   const { command, installRoot: cwd } = await m7aProgram(script.installation)
   const status = await readM7aStatus(commandAt(command, cwd), options.signal)
   if (status.active_run) throw new Error('已有三月七任务运行')
-  const type = await applyM7aInstance(options.files, cwd, status.config_file, choice)
+  const file = m7aConfigFile(status)
+  // An account in M7A with a game path of its own keeps it.
+  if (gamePath) await options.files.patch(file, [[['game_path'], gamePath]], { format: 'yaml' })
+  if (!choice) return
+  const type = await applyM7aInstance(options.files, cwd, file, choice)
   options.log(`三月七副本：${type}${choice.name ? ` · ${choice.name}` : ''}${choice.count ? `，每批 ${choice.count} 次` : ''}${choice.type ? '（运行期间暂停三月七的体力计划）' : '（沿用三月七的副本类型与体力计划）'}`)
 }
 
@@ -462,10 +467,10 @@ export const hsr: AdapterSpec = {
   installation: { kinds: [m7aKind, sraKind], required: true },
   isolation: { mode: 'managed', idle: m7aIdle },
   gameClock: ({ account }) => hsrClock(account),
-  targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'cloud', launch: 'script' }, { kind: 'other' }], desktopSession: true, perAccount: false },
+  targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'cloud', launch: 'script' }, { kind: 'other' }], games: ['starrail'], desktopSession: true, perAccount: false },
   exceptions: [{
-    kind: 'target.self-launch', summary: '游戏由三月七或 SRA 按自己配置的路径启动，包括云·星铁；所选游戏配置只用于互斥和关闭本地游戏',
-    reason: '三月七和 SRA 按自己的配置启动本地游戏或经浏览器连接云·星铁，没有接收外部游戏路径或窗口的接口',
+    kind: 'target.self-launch', summary: '游戏由三月七或 SRA 启动，包括云·星铁。MASC 把游戏配置中 StarRail.exe 的路径交给它们，启动参数无法交接',
+    reason: '三月七和 SRA 要自己启动本地游戏并登录，或经浏览器连接云·星铁，也没有接收启动参数的设置',
     scope: ['pc', 'cloud'],
   }, {
     kind: 'option.local-format', summary: '三月七副本名称列表读取三月七安装目录中的 instance_names.json，三月七更新后格式变化时可能暂时读不出来',
@@ -544,7 +549,18 @@ export const hsr: AdapterSpec = {
     const execution = accountExecution(config, account)
     const steps = stepsFor(config, execution)
     const choice = m7aInstanceChoice(account)
-    if (choice && steps.some(step => step.startsWith('m7a:'))) await useM7aInstance(script, choice, options)
+    const usesM7a = steps.some(step => step.startsWith('m7a:'))
+    const usesSra = steps.some(step => step.startsWith('sra:'))
+    await closeRunningPrograms([
+      ...usesM7a ? m7aPrograms((await m7aProgram(script.installation)).installRoot) : [],
+      ...usesSra ? sraPrograms((await sraProgram(config, script.installation)).installRoot) : [],
+    ], { signal: options.signal, log: options.log, executionTarget: script.executionTarget })
+    const gamePath = hsrGamePath(options.target)
+    if (options.target?.kind === 'pc') {
+      if (!gamePath) options.log('所选游戏配置没有指向 StarRail.exe 的完整路径，沿用三月七或 SRA 自己的游戏路径')
+      if (options.target.game.args.length) options.log('三月七和 SRA 不接收外部的游戏启动参数，游戏配置中的参数未使用')
+    }
+    if (usesM7a) await configureM7a(script, gamePath, choice, options)
     await runSteps(script, config, steps, options)
   },
 }

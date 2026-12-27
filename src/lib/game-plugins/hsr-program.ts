@@ -11,6 +11,9 @@ const m7aCli = 'm7a.exe'
 const m7aAssistant = 'March7th Assistant.exe'
 export const m7aLauncher = 'March7th Launcher.exe'
 const sraCli = 'SRA-cli.exe'
+/** Every program that uses the engine's configuration. */
+export const m7aPrograms = (root: string) => [m7aCli, m7aAssistant, m7aLauncher].map(name => join(root, name))
+export const sraPrograms = (root: string) => [sraCli, 'SRA.exe'].map(name => join(root, name))
 
 export type HsrInstallation = Pick<InstallationSnapshot, 'path' | 'kind'> | undefined
 export type Program = { command: string; installRoot: string }
@@ -67,7 +70,7 @@ export const m7aProvider: InstallationProvider = {
       ...['info.yml', 'info_old.yml', 'logs'].map(name => `3rdparty/Auto_Simulated_Universe/${name}`)],
     requires: [m7aCli, m7aLauncher],
     async install(installation, artifact, context) {
-      for (const name of [m7aCli, m7aAssistant, m7aLauncher]) await assertWindowsProgramIdle(join(installation.path, name), context.signal)
+      for (const program of m7aPrograms(installation.path)) await assertWindowsProgramIdle(program, context.signal)
       await context.installArchive(artifact.file, artifact.type)
     },
   }),
@@ -90,7 +93,7 @@ export const sraProvider: InstallationProvider = {
     preserve: ['log'],
     requires: [sraCli, 'SRACore'],
     async install(installation, artifact, context) {
-      for (const name of [sraCli, 'SRA.exe']) await assertWindowsProgramIdle(join(installation.path, name), context.signal)
+      for (const program of sraPrograms(installation.path)) await assertWindowsProgramIdle(program, context.signal)
       await context.installArchive(artifact.file, artifact.type)
     },
   }),

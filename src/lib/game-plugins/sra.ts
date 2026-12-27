@@ -4,10 +4,16 @@ import { isAbsolute, join } from 'node:path'
 import { runProcess, type Script } from '@auto-mas/plugin-sdk/server/execution'
 import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
-import { assertWindowsProgramIdle, configName, existingPath, optionalText } from '@auto-mas/plugin-sdk/server/native-program'
+import { configName, existingPath, optionalText } from '@auto-mas/plugin-sdk/server/native-program'
 import { profileSource } from '@auto-mas/plugin-sdk/server/profile-options'
 import { failureLine } from './hsr-log.ts'
 import { sraProgram, type HsrInstallation } from './hsr-program.ts'
+
+/** The selected game's own program, which M7A and SRA both start by its full path. */
+export function hsrGamePath(target: RunOptions['target']) {
+  if (target?.kind !== 'pc') return undefined
+  return [target.game.executable, target.game.windowExecutable].find(path => path && isAbsolute(path) && /(?:^|[\\/])StarRail\.exe$/iu.test(path))
+}
 
 export function sraConfigRoot() {
   const appData = process.env.APPDATA
@@ -63,7 +69,7 @@ async function readProfile(pathname: string) {
   } catch (error) { throw new Error('SRA 原生配置无法读取，请在 SRA 中核对档案', { cause: error }) }
 }
 
-export async function sraLaunch(config: Input, account: Input, installation: HsrInstallation, mode: SraMode = 'full') {
+export async function sraLaunch(config: Input, account: Input, installation: HsrInstallation, mode: SraMode = 'full', gamePath?: string) {
   const { command, installRoot: cwd } = await sraProgram(config, installation)
   const chosen = optionalText(account, 'sraProfile') || optionalText(config, 'sraProfile')
   const sraProfile = configName(chosen || await autoSraProfile(), 'SRA 原生配置')
@@ -74,12 +80,16 @@ export async function sraLaunch(config: Input, account: Input, installation: Hsr
   if (overrides && (!profile.cosmicStrife || typeof profile.cosmicStrife !== 'object' || Array.isArray(profile.cosmicStrife))) {
     throw new Error('所选 SRA 档案没有旷宇纷争设置，请先在 SRA 中保存一次该档案')
   }
+  // SRA only opens the game in these modes. Without a start section the profile is too old to take a path.
+  const start = profile.startGame
+  const launch = gamePath && (mode === 'full' || mode === 'start') && start && typeof start === 'object' && !Array.isArray(start)
+    ? { ...start as Input, 'game.path': gamePath, 'game.useGlobalPath': false } : undefined
   const args = (path: string) => ['--no-admin', '--inline', mode === 'full' ? `run "${path}"` : `single ${singleTasks[mode]} --config "${path}"`, 'quit']
   return {
     command, cwd, sraProfile, args: args(pathname),
-    /** Writes a temporary copy with only this module enabled; the native profile stays untouched. */
+    /** Writes a temporary copy with only this module enabled and the selected game's path; the native profile stays untouched. */
     async materialize(): Promise<{ args: string[]; cleanup(): Promise<void> }> {
-      if (!overrides) return { args: args(pathname), cleanup: async () => {} }
+      if (!overrides && !launch) return { args: args(pathname), cleanup: async () => {} }
       await mkdir(workRoot, { recursive: true })
       const directory = await mkdtemp(join(workRoot, 'hsr-sra-'))
       const path = join(directory, `${sraProfile}.json`)
@@ -87,7 +97,8 @@ export async function sraLaunch(config: Input, account: Input, installation: Hsr
         await rm(directory, { recursive: true, force: true })
         throw new Error('SRA 临时配置路径含不支持的字符')
       }
-      await writeFile(path, asciiJson({ ...profile, cosmicStrife: { ...profile.cosmicStrife as Input, ...overrides } }), 'utf8')
+      await writeFile(path, asciiJson({ ...profile, ...launch ? { startGame: launch } : {},
+        ...overrides ? { cosmicStrife: { ...profile.cosmicStrife as Input, ...overrides } } : {} }), 'utf8')
       return { args: args(path), cleanup: () => rm(directory, { recursive: true, force: true }) }
     },
   }
@@ -119,8 +130,7 @@ export function sraObservation(mode: SraMode = 'full') {
 }
 
 export async function runSra(script: Script, options: RunOptions, mode: SraMode = 'full') {
-  const launch = await sraLaunch(script.adapterConfig as Input ?? {}, script.accountConfig as Input ?? {}, script.installation, mode)
-  await assertWindowsProgramIdle(launch.command, options.signal)
+  const launch = await sraLaunch(script.adapterConfig as Input ?? {}, script.accountConfig as Input ?? {}, script.installation, mode, hsrGamePath(options.target))
   const observation = sraObservation(mode)
   const prepared = await launch.materialize()
   try {

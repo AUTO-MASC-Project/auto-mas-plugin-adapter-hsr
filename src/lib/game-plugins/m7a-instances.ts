@@ -113,15 +113,20 @@ async function templateType(configFile: string) {
 }
 
 /**
- * Writes the choice into M7A's config.yaml for this run and returns the type it applies to. `configFile` is the path M7A
- * itself resolves (utils/paths.py config_path, reported by `m7a.exe --status` as config_file), so a custom data folder is
- * respected. When a type is chosen `power_plan` is emptied as well: M7A would otherwise spend stamina on its own plan
+ * The path M7A itself resolves (utils/paths.py config_path, reported by `m7a.exe --status` as config_file), so a custom data
+ * folder is respected.
+ */
+export function m7aConfigFile(status: Readonly<Input>) {
+  const file = status.config_file
+  if (typeof file !== 'string' || !isAbsolute(file) || basename(file).toLowerCase() !== 'config.yaml') throw new Error('三月七状态缺少有效的配置文件路径')
+  return file
+}
+
+/**
+ * Writes the choice into M7A's config.yaml for this run and returns the type it applies to. When a type is chosen `power_plan` is emptied as well: M7A would otherwise spend stamina on its own plan
  * instead of the instance MASC chose. A count alone keeps M7A's type and plan.
  */
-export async function applyM7aInstance(files: ManagedFiles, installRoot: string, configFile: unknown, choice: M7aInstanceChoice) {
-  if (typeof configFile !== 'string' || !isAbsolute(configFile) || basename(configFile).toLowerCase() !== 'config.yaml') {
-    throw new Error('三月七状态缺少有效的配置文件路径')
-  }
+export async function applyM7aInstance(files: ManagedFiles, installRoot: string, configFile: string, choice: M7aInstanceChoice) {
   const type = choice.type ?? await templateType(configFile)
   if (choice.count !== undefined) checkCount(type, choice.count)
   if (choice.name) {

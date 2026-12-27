@@ -15,7 +15,7 @@ import { echoOfWarCompletion, eowMention, failureSummary, unescapeBackslashU, we
 import { progressKinds, type ProgressKind, type ProgressStore } from './hsr-progress.ts'
 import { m7aKind, m7aLauncher, m7aProgram, m7aPrograms, sraKind, sraProgram, sraPrograms, type HsrInstallation } from './hsr-program.ts'
 import { hsrGamePath, runSra, sraLaunch, sraModes, sraProfileSource, type SraMode } from './sra.ts'
-import { applyM7aInstance, m7aConfigFile, m7aIdle, m7aInstanceChoice, m7aInstanceFields, m7aInstanceOptionSources, m7aInstanceSection, m7aInstanceSources, type M7aInstanceChoice } from './m7a-instances.ts'
+import { applyM7aCdk, applyM7aInstance, m7aConfigFile, m7aIdle, m7aInstanceChoice, m7aInstanceFields, m7aInstanceOptionSources, m7aInstanceSection, m7aInstanceSources, type M7aInstanceChoice } from './m7a-instances.ts'
 
 /** Game servers and their server time; every server changes the game day at 04:00. */
 const hsrServers = [
@@ -305,9 +305,10 @@ async function runMarch(script: Script, task: string, options: RunOptions) {
   await runM7a(invoke, waitRecord, { task, uid: optionalText(account, 'uid') }, options.signal, options.log, options.started)
 }
 
-/** Hands the selected game and today's instance choice to M7A through its own config.yaml, undone by the host when the run ends. */
+/** Hands the selected game, today's instance choice and the Mirror酱 CDK to M7A through its own config.yaml, undone by the host when the run ends. */
 async function configureM7a(script: Script, gamePath: string | undefined, choice: M7aInstanceChoice | undefined, options: RunOptions) {
-  if (!gamePath && !choice) return
+  const cdk = await options.credentials?.cdk()
+  if (!gamePath && !choice && !cdk) return
   if (!options.files) throw new Error('当前 AUTO-MAS 版本过旧，不支持托管三月七配置，请先更新 AUTO-MAS')
   const { command, installRoot: cwd } = await m7aProgram(script.installation)
   const status = await readM7aStatus(commandAt(command, cwd), options.signal)
@@ -315,6 +316,7 @@ async function configureM7a(script: Script, gamePath: string | undefined, choice
   const file = m7aConfigFile(status)
   // An account in M7A with a game path of its own keeps it.
   if (gamePath) await options.files.patch(file, [[['game_path'], gamePath]], { format: 'yaml' })
+  if (cdk && await applyM7aCdk(options.files, file, cdk)) options.log('已把 Mirror酱 CDK 交给三月七，运行结束后还原')
   if (!choice) return
   const type = await applyM7aInstance(options.files, cwd, file, choice)
   options.log(`三月七副本：${type}${choice.name ? ` · ${choice.name}` : ''}${choice.count ? `，每批 ${choice.count} 次` : ''}${choice.type ? '（运行期间暂停三月七的体力计划）' : '（沿用三月七的副本类型与体力计划）'}`)
@@ -475,6 +477,12 @@ export const hsr: AdapterSpec = {
   }, {
     kind: 'option.local-format', summary: '三月七副本名称列表读取三月七安装目录中的 instance_names.json，三月七更新后格式变化时可能暂时读不出来',
     reason: '三月七没有公开的副本列表接口，只能读取它自带的副本数据文件', scope: m7aInstanceSources,
+  }, {
+    kind: 'credential.handoff', summary: '三月七的更新源为 Mirror酱时，运行期间把脚本程序的 CDK（未填时为全局 CDK）交给三月七，供它下载缺少的模拟宇宙工具',
+    reason: '三月七自己下载模拟宇宙工具，只从 config.yaml 读取 CDK；运行结束后由 MASC 还原，运行日志中会隐去', scope: ['cdk'],
+  }, {
+    kind: 'isolation.plaintext', summary: '交出 CDK 的运行期间，三月七的 config.yaml 中含明文 CDK',
+    reason: '三月七只能读取明文 CDK', scope: ['config.yaml#mirrorchyan_cdk'],
   }],
   // Original RunTimesLimit (3 attempts) and a log-idle limit; the module limits above are the original daily/weekly limits.
   runDefaults: { attempts: 3, idleMinutes: 30 },

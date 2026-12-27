@@ -101,13 +101,17 @@ export function m7aInstanceChoice(account: Readonly<Input>): M7aInstanceChoice |
   return { ...type ? { type } : {}, ...name ? { name } : {}, ...count !== undefined ? { count } : {} }
 }
 
-/** M7A's own top-level `instance_type` in config.yaml, the template a count-only override applies to. */
+/** One top-level string of M7A's own config.yaml. */
+async function configValue(configFile: string, key: string) {
+  const text = (await readFile(configFile, 'utf8')).replace(/^\uFEFF/u, '')
+  return new RegExp(`^${key}:[ \\t]*(['"]?)(.*?)\\1[ \\t]*(?:#.*)?$`, 'mu').exec(text)?.[2]!.trim()
+}
+
+/** M7A's own `instance_type`, the template a count-only override applies to. */
 async function templateType(configFile: string) {
-  let text: string
-  try { text = (await readFile(configFile, 'utf8')).replace(/^\uFEFF/u, '') }
+  let type: string | undefined
+  try { type = await configValue(configFile, 'instance_type') }
   catch (error) { throw new Error('无法读取三月七的配置文件，不能确定当前副本类型', { cause: error }) }
-  const match = /^instance_type:[ \t]*(['"]?)(.*?)\1[ \t]*(?:#.*)?$/mu.exec(text)
-  const type = match?.[2].trim()
   if (!type || !typeValues.includes(type)) throw new NonRetryableError('三月七配置中的副本类型无法识别，请在「三月七副本类型」中选择后再设置连续挑战次数')
   return type
 }
@@ -138,6 +142,17 @@ export async function applyM7aInstance(files: ManagedFiles, installRoot: string,
   if (choice.count !== undefined) leaves.push([['instance_names_challenge_count', type], choice.count])
   await files.patch(configFile, leaves, { format: 'yaml' })
   return type
+}
+
+/**
+ * Lends M7A the Mirror酱 CDK for this run. While its update source is Mirror酱, M7A downloads a missing simulated universe
+ * tool with the plain `mirrorchyan_cdk` of config.yaml (tasks/weekly/universe.py) and stops without one. With another
+ * source nothing reads the CDK, so it stays out of the file.
+ */
+export async function applyM7aCdk(files: ManagedFiles, configFile: string, cdk: string) {
+  if (await configValue(configFile, 'update_source') !== 'MirrorChyan') return false
+  await files.patch(configFile, [[['mirrorchyan_cdk'], cdk]], { format: 'yaml' })
+  return true
 }
 
 /** Idle check before the host undoes edits a crashed run left in config.yaml: no m7a.exe may be running. */

@@ -56,7 +56,7 @@ const m7aGithub = { repository: 'moesnow/March7thAssistant', asset: (name: strin
 export const m7aProvider: InstallationProvider = {
   label: '三月七小助手', pathKind: 'directory', pathHint: '选择含 March7th Assistant.exe 的目录。',
   async inspect(path) {
-    // Older releases have no m7a.exe. They can be registered, so that MASC can update them.
+    // Older releases have no m7a.exe. They can be registered, so that MASzuran can update them.
     if (!await isFile(join(path, m7aCli)) && !await isFile(join(path, m7aAssistant))) throw new Error('目录中没有 m7a.exe 或 March7th Assistant.exe')
     const version = (await readFile(join(path, 'assets', 'config', 'version.txt'), 'utf8').catch(() => '')).trim()
     return { name: '三月七小助手', version: /^v?\d[\w.-]*$/u.test(version) ? version : undefined }

@@ -69,7 +69,7 @@ export default function createFeature({ dataDir }: FeatureRuntime) {
         },
         'hsr.progress': input => progressRows(owned(input)),
       }, actions)
-      // MASC's own accounts of the script, read live from the script manager.
+      // MASzuran's own accounts of the script, read live from the script manager.
       ui.optionSource(scope, 'hsr.accounts', { adapter: hsr.id, cache: false,
         resolve: ({ script }) => script ? scripts.listAccounts(script.id).map(account => ({ value: account.id, label: account.name })) : null })
     })

@@ -30,7 +30,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "MASzuran hsr Cordis component",
+  "description": "MASuzuran hsr Cordis component",
   "mas": {
     "hidden": false,
     "category": "adapter",

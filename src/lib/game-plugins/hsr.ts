@@ -108,7 +108,7 @@ function sessionCommandAt(command: string, cwd: string, launchProcess: NonNullab
   return async (args, signal, log, started) => {
     if (args[0] === '--status') return local(args, signal, log, started)
     // A detached worker is started by M7A's own scheduled task, which always lands on the main desktop.
-    if (args.includes('--detach')) throw new Error('在桌面分身中运行三月七需要以管理员身份启动 MASzuran')
+    if (args.includes('--detach')) throw new Error('在桌面分身中运行三月七需要以管理员身份启动 MASuzuran')
     let data: Input | undefined
     try {
       await launchProcess({ command, args, cwd }, {
@@ -309,7 +309,7 @@ async function runMarch(script: Script, task: string, options: RunOptions) {
 async function configureM7a(script: Script, gamePath: string | undefined, choice: M7aInstanceChoice | undefined, options: RunOptions) {
   const cdk = await options.credentials?.cdk()
   if (!gamePath && !choice && !cdk) return
-  if (!options.files) throw new Error('当前 MASzuran 版本过旧，不支持托管三月七配置，请先更新 MASzuran')
+  if (!options.files) throw new Error('当前 MASuzuran 版本过旧，不支持托管三月七配置，请先更新 MASuzuran')
   const { command, installRoot: cwd } = await m7aProgram(script.installation)
   const status = await readM7aStatus(commandAt(command, cwd), options.signal)
   if (status.active_run) throw new Error('已有三月七任务运行')
@@ -471,7 +471,7 @@ export const hsr: AdapterSpec = {
   gameClock: ({ account }) => hsrClock(account),
   targets: { supports: [{ kind: 'pc', launch: 'script' }, { kind: 'cloud', launch: 'script' }, { kind: 'other' }], games: ['starrail'], desktopSession: true, perAccount: false },
   exceptions: [{
-    kind: 'target.self-launch', summary: '游戏由三月七或 SRA 启动，包括云·星铁。MASzuran 把游戏配置中 StarRail.exe 的路径交给它们，启动参数无法交接',
+    kind: 'target.self-launch', summary: '游戏由三月七或 SRA 启动，包括云·星铁。MASuzuran 把游戏配置中 StarRail.exe 的路径交给它们，启动参数无法交接',
     reason: '三月七和 SRA 要自己启动本地游戏并登录，或经浏览器连接云·星铁，也没有接收启动参数的设置',
     scope: ['pc', 'cloud'],
   }, {
@@ -479,7 +479,7 @@ export const hsr: AdapterSpec = {
     reason: '三月七没有公开的副本列表接口，只能读取它自带的副本数据文件', scope: m7aInstanceSources,
   }, {
     kind: 'credential.handoff', summary: '三月七的更新源为 Mirror酱时，运行期间把脚本程序的 CDK（未填时为全局 CDK）交给三月七，供它下载缺少的模拟宇宙工具',
-    reason: '三月七自己下载模拟宇宙工具，只从 config.yaml 读取 CDK；运行结束后由 MASzuran 还原，运行日志中会隐去', scope: ['cdk'],
+    reason: '三月七自己下载模拟宇宙工具，只从 config.yaml 读取 CDK；运行结束后由 MASuzuran 还原，运行日志中会隐去', scope: ['cdk'],
   }, {
     kind: 'isolation.plaintext', summary: '交出 CDK 的运行期间，三月七的 config.yaml 中含明文 CDK',
     reason: '三月七只能读取明文 CDK', scope: ['config.yaml#mirrorchyan_cdk'],

@@ -128,7 +128,7 @@ export function m7aConfigFile(status: Readonly<Input>) {
 
 /**
  * Writes the choice into M7A's config.yaml for this run and returns the type it applies to. When a type is chosen `power_plan` is emptied as well: M7A would otherwise spend stamina on its own plan
- * instead of the instance MASzuran chose. A count alone keeps M7A's type and plan.
+ * instead of the instance MASuzuran chose. A count alone keeps M7A's type and plan.
  */
 export async function applyM7aInstance(files: ManagedFiles, installRoot: string, configFile: string, choice: M7aInstanceChoice) {
   const type = choice.type ?? await templateType(configFile)

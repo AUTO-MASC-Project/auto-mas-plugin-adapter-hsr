@@ -50,7 +50,7 @@ export async function sraProgram(config: Readonly<Input>, installation: HsrInsta
   return { command: await existingPath(join(selected.path, sraCli), sraCli), installRoot: selected.path }
 }
 
-const m7aMirror = { rid: 'March7thAssistant' }
+const m7aMirror = { rid: 'March7thAssistant', platform: {} }
 const m7aGithub = { repository: 'moesnow/March7thAssistant', asset: (name: string) => name === 'March7thAssistant_full.zip' }
 
 export const m7aProvider: InstallationProvider = {
@@ -76,7 +76,7 @@ export const m7aProvider: InstallationProvider = {
   }),
 }
 
-const sraMirror = { rid: 'StarRailAssistant' }
+const sraMirror = { rid: 'StarRailAssistant', platform: {} }
 const sraGithub = { repository: 'Shasnow/StarRailAssistant', asset: (name: string) => /^StarRailAssistant_v[\d.]+\.zip$/iu.test(name) }
 
 export const sraProvider: InstallationProvider = {

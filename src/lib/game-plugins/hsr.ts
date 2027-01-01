@@ -11,6 +11,7 @@ import type { Component, Input } from '@auto-mas/plugin-sdk/server/ui'
 import { assertWindowsProgramIdle, closeRunningPrograms, existingPath, openNativeEditor, optionalText, windowsOnly } from '@auto-mas/plugin-sdk/server/native-program'
 import { profileOption } from '@auto-mas/plugin-sdk/server/profile-options'
 import type { OptionSourceSpec } from '@auto-mas/plugin-sdk/server/option-sources'
+import { errorText, runLogger } from '@auto-mas/plugin-sdk/server/logging'
 import { echoOfWarCompletion, eowMention, failureSummary, unescapeBackslashU, weeklyCompletion, type WeeklyModule } from './hsr-log.ts'
 import { progressKinds, type ProgressKind, type ProgressStore } from './hsr-progress.ts'
 import { m7aKind, m7aLauncher, m7aProgram, m7aPrograms, sraKind, sraProgram, sraPrograms, type HsrInstallation } from './hsr-program.ts'
@@ -316,10 +317,10 @@ async function configureM7a(script: Script, gamePath: string | undefined, choice
   const file = m7aConfigFile(status)
   // An account in M7A with a game path of its own keeps it.
   if (gamePath) await options.files.patch(file, [[['game_path'], gamePath]], { format: 'yaml' })
-  if (cdk && await applyM7aCdk(options.files, file, cdk)) options.log('已把 Mirror酱 CDK 交给三月七，运行结束后还原')
+  if (cdk && await applyM7aCdk(options.files, file, cdk)) runLogger(options).info('已把 Mirror酱 CDK 交给三月七，运行结束后还原')
   if (!choice) return
   const type = await applyM7aInstance(options.files, cwd, file, choice)
-  options.log(`三月七副本：${type}${choice.name ? ` · ${choice.name}` : ''}${choice.count ? `，每批 ${choice.count} 次` : ''}${choice.type ? '（运行期间暂停三月七的体力计划）' : '（沿用三月七的副本类型与体力计划）'}`)
+  runLogger(options).info(`三月七副本：${type}${choice.name ? ` · ${choice.name}` : ''}${choice.count ? `，每批 ${choice.count} 次` : ''}${choice.type ? '（运行期间暂停三月七的体力计划）' : '（沿用三月七的副本类型与体力计划）'}`)
 }
 
 // Weekly progress is kept by the plugin entry point; without it nothing is skipped or recorded.
@@ -354,6 +355,7 @@ const stateLabels: Record<StepState, string> = { completed: '已完成', skipped
 async function runSteps(script: Script, config: Input, steps: string[], options: RunOptions) {
   let announced = false
   const accountId = script.accountId
+  const logger = runLogger(options)
   const store = accountId ? progress : undefined
   const week = (script.day ?? gameDay(hsrClock(script.accountConfig as Input | undefined))).week
   const skipDone = config.skipCompleted !== false
@@ -373,9 +375,10 @@ async function runSteps(script: Script, config: Input, steps: string[], options:
         options.task?.({ id: step, label, status: 'skipped', message: '本周已完成' })
         continue
       }
-      options.log(label)
+      logger.info(`开始模块：${label}`)
       options.task?.({ id: step, label, status: 'started' })
       const limit = stepLimitMinutes(config, engine, module)
+      logger.debug(limit ? `本模块限时 ${limit} 分钟` : '本模块不限时')
       const timeout = limit ? AbortSignal.timeout(limit * 60_000) : undefined
       const lines: string[] = []
       const stepOptions: RunOptions = { ...options, signal: timeout ? AbortSignal.any([options.signal, timeout]) : options.signal,
@@ -403,11 +406,13 @@ async function runSteps(script: Script, config: Input, steps: string[], options:
         if (marker) {
           await store.mark(accountId!, weekly, true, week, marker)
           notes.push({ label: progressKinds.find(item => item.value === weekly)!.label, value: '本周已完成' })
+          logger.info(`${label}：本周已完成，本周内不再运行`)
         }
       } else if (eowCapable(engine, module) && eowMention.test(text)) {
         const verdict = echoOfWarCompletion(text, engine)
         if (verdict.completed) await store.mark(accountId!, 'eow', true, week, verdict.reason)
         notes.push({ label: '历战余响', value: verdict.completed ? '本周已完成' : verdict.reason })
+        logger.info(`历战余响：${verdict.completed ? '本周已完成' : verdict.reason}`)
       }
     }
   } catch (error) {
@@ -419,7 +424,7 @@ async function runSteps(script: Script, config: Input, steps: string[], options:
       const sections = [{ title: '模块执行', rows: rows.length ? rows : [{ label: '无', value: '未执行任何模块' }] }]
       if (notes.length) sections.push({ title: '周常进度', rows: notes })
       const summary = failed ? `${completed}/${total} 个模块完成后失败` : `${completed}/${total} 个模块完成${skipped ? `，${skipped} 个本周已完成而跳过` : ''}`
-      try { options.result?.({ outcome: failed ? 'failed' : 'completed', summary, sections }) } catch { /* an invalid summary must not hide the run's outcome */ }
+      try { options.result?.({ outcome: failed ? 'failed' : 'completed', summary, sections }) } catch (error) { logger.warn(`模块执行结果无法上报：${errorText(error)}`) }
     }
   }
 }
@@ -559,14 +564,15 @@ export const hsr: AdapterSpec = {
     const choice = m7aInstanceChoice(account)
     const usesM7a = steps.some(step => step.startsWith('m7a:'))
     const usesSra = steps.some(step => step.startsWith('sra:'))
+    const logger = runLogger(options)
     await closeRunningPrograms([
       ...usesM7a ? m7aPrograms((await m7aProgram(script.installation)).installRoot) : [],
       ...usesSra ? sraPrograms((await sraProgram(config, script.installation)).installRoot) : [],
-    ], { signal: options.signal, log: options.log, executionTarget: script.executionTarget })
+    ], { signal: options.signal, logger, executionTarget: script.executionTarget })
     const gamePath = hsrGamePath(options.target)
     if (options.target?.kind === 'pc') {
-      if (!gamePath) options.log('所选游戏配置没有指向 StarRail.exe 的完整路径，沿用三月七或 SRA 自己的游戏路径')
-      if (options.target.game.args.length) options.log('三月七和 SRA 不接收外部的游戏启动参数，游戏配置中的参数未使用')
+      if (!gamePath) logger.warn('所选游戏配置没有指向 StarRail.exe 的完整路径，沿用三月七或 SRA 自己的游戏路径')
+      if (options.target.game.args.length) logger.warn('三月七和 SRA 不接收外部的游戏启动参数，游戏配置中的参数未使用')
     }
     if (usesM7a) await configureM7a(script, gamePath, choice, options)
     await runSteps(script, config, steps, options)

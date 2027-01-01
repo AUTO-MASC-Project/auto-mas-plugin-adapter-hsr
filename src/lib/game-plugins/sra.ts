@@ -6,6 +6,7 @@ import type { RunOptions } from '@auto-mas/plugin-sdk/server/run-lifecycle'
 import type { Input } from '@auto-mas/plugin-sdk/server/ui'
 import { configName, existingPath, optionalText } from '@auto-mas/plugin-sdk/server/native-program'
 import { profileSource } from '@auto-mas/plugin-sdk/server/profile-options'
+import { errorText, runLogger } from '@auto-mas/plugin-sdk/server/logging'
 import { failureLine } from './hsr-log.ts'
 import { sraProgram, type HsrInstallation } from './hsr-program.ts'
 
@@ -132,13 +133,14 @@ export function sraObservation(mode: SraMode = 'full') {
 export async function runSra(script: Script, options: RunOptions, mode: SraMode = 'full') {
   const launch = await sraLaunch(script.adapterConfig as Input ?? {}, script.accountConfig as Input ?? {}, script.installation, mode, hsrGamePath(options.target))
   const observation = sraObservation(mode)
+  const logger = runLogger(options)
   const prepared = await launch.materialize()
   try {
     await runProcess({ ...script, command: launch.command, cwd: launch.cwd, args: prepared.args, env: { ...script.env, PYTHONIOENCODING: 'utf-8' } }, {
       ...options, log: line => { options.log(line); observation.consume(line) },
     })
   } finally {
-    await prepared.cleanup().catch(() => undefined)
+    await prepared.cleanup().catch(error => logger.debug(`删除 SRA 临时配置失败：${errorText(error)}`))
   }
   observation.finish()
 }
